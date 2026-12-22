@@ -1,0 +1,10 @@
+# 打包时排除开发/测试与临时文件
+test/**
+.trae-html-share-packages/**
+.vscode/**
+.vscodeignore
+.gitignore
+node_modules/**
+package-lock.json
+*.vsix
+.tmp*

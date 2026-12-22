@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lua Script View Preview</title>
+<link rel="stylesheet" href="../media/webview.css">
+</head>
+<body>
+<div id="app">
+  <div id="toolbar">
+    <span class="brand">Lua 脚本视图</span>
+    <span id="fileName" class="file-name"></span>
+    <span id="dirtyBadge" class="dirty-badge" hidden>● 未保存</span>
+    <span class="spacer"></span>
+    <button id="btnVisualizeAll" class="tb-btn" title="为所有顶层变量创建可视化窗口">可视化全部</button>
+    <button id="btnRun" class="tb-btn" title="运行当前 Lua 脚本并查看输出">运行</button>
+    <span class="help" title="在代码中右键：定义名→可视化变量/字段；引用名→跳转到定义；空白处→可视化全部">(?)</span>
+  </div>
+  <div id="content">
+    <div id="editorWrap">
+      <div id="gutter"><div id="gutterInner"></div></div>
+      <div id="codePane">
+        <div id="codeInner">
+          <pre id="highlight" aria-hidden="true"></pre>
+          <textarea id="codeInput" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+        </div>
+      </div>
+    </div>
+    <div id="floatLayer"></div>
+    <div id="statusOverlay"></div>
+    <div id="outputPanel" hidden></div>
+  </div>
+  <div id="contextMenu" hidden></div>
+</div>
+<pre id="selftest" style="display:none"></pre>
+
+<!-- 使用说明：在 g:\visulalua 下执行 `node test/serve.js`，然后访问
+     http://127.0.0.1:8123/test/preview.html
+     可用参数：?auto=windows 打开示例浮窗；?auto=menu 弹出 Config 右键菜单；
+               ?auto=selftest 运行自动交互测试（结果写入 #selftest 与 document.title）。 -->
+
+<script>
+  // 模拟扩展宿主环境：acquireVsCodeApi + init/update 消息回显
+  window.__SAMPLE_LUA = `-- 配置示例（中文注释）
+local BASE = "/data"
+
+local Config = {
+    name = "测试配置",
+    count = 10,
+    enabled = true,
+    nested = { a = 1, b = "x" },
+    items = { "a", "b" },
+    deep = { inner = { x = 1, y = false } },
+    [ "str key" ] = "v",
+    [ 9 ] = 99,
+    ref = BASE .. "/path",
+}
+
+local Single = 42
+local a, b = 1, 2
+
+function Util.Helper(p)
+    local tmp = p + 1
+    return tmp
+end
+`;
+  window.__docText = window.__SAMPLE_LUA;
+  window.__posted = [];
+  window.acquireVsCodeApi = function () {
+    return {
+      postMessage(msg) {
+        window.__posted.push(msg);
+        if (msg.type === 'ready') {
+          setTimeout(function () {
+            window.postMessage({ type: 'init', text: window.__docText, fileName: 'config.lua', isDirty: false }, '*');
+          }, 0);
+        }
+        if (msg.type === 'edit') {
+          // 模拟扩展端 WorkspaceEdit 生效后的 update 回显
+          const cur = window.__docText;
+          window.__docText = cur.slice(0, msg.start) + msg.newText + cur.slice(msg.end);
+          setTimeout(function () {
+            window.postMessage({ type: 'update', text: window.__docText, isDirty: true }, '*');
+          }, 0);
+        }
+        if (msg.type === 'run') {
+          // 模拟扩展端执行 Lua 并返回结果
+          setTimeout(function () {
+            window.postMessage({ type: 'runResult', ok: true, output: 'hello\nworld\n', code: 0 }, '*');
+          }, 0);
+        }
+      },
+      getState() { return {}; },
+      setState() {},
+    };
+  };
+</script>
+<script src="../media/parser.js"></script>
+<script src="../media/floats.js"></script>
+<script src="../media/webview.js"></script>
+<script>
+(function () {
+  // 在代码区指定偏移处触发真实坐标的右键菜单
+  function coordOfOffset(offset) {
+    const root = document.getElementById('highlight');
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    let acc = 0;
+    while ((node = walker.nextNode())) {
+      const len = node.nodeValue.length;
+      if (offset < acc + len) {
+        const range = document.createRange();
+        const k = Math.max(0, offset - acc);
+        range.setStart(node, k);
+        range.setEnd(node, Math.min(len, k + 1));
+        const r = range.getBoundingClientRect();
+        return { x: r.left + 1, y: r.top + r.height / 2 };
+      }
+      acc += len;
+    }
+    return { x: 300, y: 300 };
+  }
+  window.fireMenuAtOffset = function (offset) {
+    const p = coordOfOffset(offset);
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: p.x, clientY: p.y, button: 2 });
+    document.getElementById('codeInput').dispatchEvent(ev);
+  };
+  window.fireMenuAtPoint = function (x, y) {
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 2 });
+    document.getElementById('codeInput').dispatchEvent(ev);
+  };
+
+  const auto = new URLSearchParams(location.search).get('auto');
+  if (!auto) return;
+
+  if (auto === 'table') {
+    setTimeout(function () { openWindow(['Config']); }, 300);
+    return;
+  }
+  if (auto === 'windows') {
+    setTimeout(function () {
+      openWindow(['Config']);
+      openWindow(['Config', 'nested']);
+      openWindow(['Single']);
+    }, 300);
+    return;
+  }
+  if (auto === 'menu') {
+    setTimeout(function () {
+      window.fireMenuAtOffset(window.__SAMPLE_LUA.indexOf('Config'));
+    }, 300);
+    return;
+  }
+
+  if (auto === 'selftest') {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    (async function () {
+      const results = [];
+      let failed = 0;
+      const check = (cond, name) => {
+        results.push((cond ? 'PASS ' : 'FAIL ') + name);
+        if (!cond) failed++;
+      };
+      const out = () => {
+        document.getElementById('selftest').textContent = results.join('\n');
+        document.title = failed ? 'SELFTEST FAIL ' + failed : 'SELFTEST PASS';
+      };
+      try {
+        const S = window.__SAMPLE_LUA;
+        for (let i = 0; i < 100 && !state.text; i++) await sleep(20);
+        await sleep(80);
+
+        // 1. init 与代码高亮
+        check(state.text === S, 'init 文本已加载');
+        check(document.getElementById('codeInput').value === S, 'textarea 文本同步');
+        check(document.getElementById('highlight').innerHTML.indexOf('tok-keyword') >= 0, '关键字高亮存在');
+        check(document.getElementById('highlight').innerHTML.indexOf('tok-comment') >= 0, '注释高亮存在');
+        check(document.getElementById('fileName').textContent === 'config.lua', '工具栏显示文件名');
+
+        // 2. 右键顶层定义 -> 可视化变量浮窗
+        window.fireMenuAtOffset(S.indexOf('Config'));
+        const menu = document.getElementById('contextMenu');
+        check(!menu.hidden, '右键菜单已弹出');
+        check(menu.children.length === 1 && menu.children[0].textContent === '可视化变量: Config', '菜单项为 可视化变量: Config');
+        menu.children[0].click();
+        check(menu.hidden, '点击后菜单关闭');
+        check(state.windows.length === 1 && state.windows[0].path.join('.') === 'Config', '创建 Config 浮窗');
+        check(document.querySelectorAll('.float-window').length === 1, '浮窗 DOM 已渲染');
+
+        // 3. 表格网格
+        let tbody = document.querySelector('.float-window tbody');
+        check(!!tbody && tbody.children.length === 5, '表格初始 5 行（含嵌套表行）');
+        check(document.querySelectorAll('.float-window thead th').length === 14, '表头 = 行号 + 节点 + 12 个标量列');
+        check(document.querySelector('.float-window .tree-key.root').textContent === 'Config', '根节点标题为 Config');
+
+        // 4. 字符串单元格编辑写回
+        const cfgDecl = ctx.decls.find((d) => d.name === 'Config');
+        const cols = LuaParser.collectGridColumns(cfgDecl.node);
+        const nameCol = cols.findIndex((c) => c.isString && c.key === 'name');
+        let nameTd = tbody.children[0].children[2 + nameCol];
+        let nameInput = nameTd.querySelector('input.cell-input');
+        check(!!nameInput && nameInput.value === '测试配置', '字符串单元格显示解码值');
+        nameInput.value = '新配置';
+        nameInput.dispatchEvent(new Event('change', { bubbles: true }));
+        const lastEdit1 = window.__posted[window.__posted.length - 1];
+        check(lastEdit1.type === 'edit' && lastEdit1.newText === '"新配置"', '字符串编辑发送带引号的写回');
+        check(state.text.indexOf('name = "新配置"') >= 0, '本地源码已更新');
+        await sleep(60);
+        check(window.__docText.indexOf('name = "新配置"') >= 0, '宿主模拟文档已更新');
+        check(state.pendingEdits === 0, '编辑回显已确认，pending 清零');
+
+        // 5. 数字校验
+        tbody = document.querySelector('.float-window tbody');
+        const countCol = cols.findIndex((c) => c.isString && c.key === 'count');
+        let countInput = tbody.children[0].children[2 + countCol].querySelector('input.cell-input');
+        check(!!countInput && countInput.value === '10', '数字单元格显示原文');
+        const beforeInvalid = state.text;
+        countInput.value = 'abc';
+        countInput.dispatchEvent(new Event('change', { bubbles: true }));
+        check(state.text === beforeInvalid, '非法数字不写回');
+        check(document.getElementById('statusOverlay').textContent.indexOf('数字格式无效') >= 0, '非法数字给出错误提示');
+        tbody = document.querySelector('.float-window tbody');
+        countInput = tbody.children[0].children[2 + countCol].querySelector('input.cell-input');
+        check(!!countInput && countInput.value === '10', '非法输入被回滚');
+        countInput.value = '20';
+        countInput.dispatchEvent(new Event('change', { bubbles: true }));
+        check(state.text.indexOf('count = 20') >= 0, '合法数字写回');
+        await sleep(60);
+
+        // 6. 布尔切换
+        tbody = document.querySelector('.float-window tbody');
+        const enabledCol = cols.findIndex((c) => c.isString && c.key === 'enabled');
+        const cb = tbody.children[0].children[2 + enabledCol].querySelector('input.cell-bool');
+        check(!!cb && cb.checked === true, '布尔单元格为勾选态');
+        cb.checked = false;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+        check(state.text.indexOf('enabled = false') >= 0, '布尔切换写回 false');
+        await sleep(60);
+
+        // 7. 折叠 / 展开
+        const findFold = (key) => {
+          const rows = Array.from(document.querySelectorAll('.float-window tbody tr'));
+          for (const tr of rows) {
+            const k = tr.querySelector('.tree-key');
+            if (k && k.textContent === key) return tr.querySelector('.fold-btn');
+          }
+          return null;
+        };
+        let foldDeep = findFold('deep');
+        check(!!foldDeep && foldDeep.textContent === '▾', 'deep 行有折叠按钮');
+        foldDeep.click();
+        tbody = document.querySelector('.float-window tbody');
+        check(tbody.children.length === 4, '折叠 deep 后隐藏 deep.inner（剩 4 行）');
+        foldDeep = findFold('deep');
+        check(!!foldDeep && foldDeep.textContent === '▸', '折叠按钮变为展开态');
+        foldDeep.click();
+        tbody = document.querySelector('.float-window tbody');
+        check(tbody.children.length === 5, '再次展开恢复 5 行');
+
+        // 8. 浮窗拖拽与缩放
+        let win = state.windows[0];
+        let winEl = document.querySelector('.float-window[data-win-id="' + win.id + '"]');
+        const bx = win.x, by = win.y, bw = win.w, bh = win.h;
+        const header = winEl.querySelector('.float-header');
+        header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 100 }));
+        window.dispatchEvent(new PointerEvent('pointermove', { clientX: 160, clientY: 140, pointerId: 1 }));
+        window.dispatchEvent(new PointerEvent('pointerup', { clientX: 160, clientY: 140, pointerId: 1 }));
+        check(win.x === bx + 60 && win.y === by + 40, '标题栏拖拽移动浮窗');
+        check(winEl.style.left === (bx + 60) + 'px', '浮窗 DOM left 同步');
+        win.x = 0; win.y = 0;
+        renderFloats();
+        winEl = document.querySelector('.float-window[data-win-id="' + win.id + '"]');
+        const grip = winEl.querySelector('.float-resize');
+        grip.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 500, clientY: 400 }));
+        window.dispatchEvent(new PointerEvent('pointermove', { clientX: 560, clientY: 440, pointerId: 2 }));
+        window.dispatchEvent(new PointerEvent('pointerup', { clientX: 560, clientY: 440, pointerId: 2 }));
+        check(win.w > bw && win.h > bh, '右下角手柄调整浮窗尺寸');
+        check(winEl.style.width === win.w + 'px', '浮窗 DOM width 同步');
+        // 把浮窗挪到右侧，避免遮挡代码区（后续用屏幕坐标触发右键）
+        state.windows.forEach((w) => { w.x = 900; w.y = 20; });
+        renderFloats();
+
+        // 9. 引用跳转到定义（注意此前单元格编辑已改变文本长度，用当前 state.text 重新定位）
+        const T9 = state.text;
+        const baseRef = T9.indexOf('BASE ..');
+        window.fireMenuAtOffset(baseRef + 1);
+        check(!menu.hidden && menu.children[0].textContent === '跳转到定义: BASE', '引用处菜单为 跳转到定义: BASE');
+        menu.children[0].click();
+        check(document.getElementById('codeInput').selectionStart === T9.indexOf('BASE = "/data"'), '光标跳到 BASE 定义处');
+        check(document.getElementById('statusOverlay').textContent.indexOf('已跳转到定义') >= 0, '状态提示已跳转');
+
+        // 10. 局部变量定义、局部引用与未知引用
+        const T10 = state.text;
+        const tmpDecl = T10.indexOf('local tmp = ') + 6;
+        window.fireMenuAtOffset(tmpDecl);
+        check(!menu.hidden && menu.children[0].className.indexOf('disabled') >= 0 &&
+              menu.children[0].textContent === '局部变量暂不支持可视化: tmp', '局部变量菜单项禁用');
+        document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        check(menu.hidden, '点击别处关闭菜单');
+        window.fireMenuAtOffset(T10.indexOf('return tmp') + 'return '.length + 1);
+        check(!menu.hidden && menu.children[0].textContent === '跳转到定义: tmp', '局部引用菜单为 跳转到定义: tmp');
+        menu.children[0].click();
+        check(document.getElementById('codeInput').selectionStart === tmpDecl, '光标跳到局部变量定义处');
+        document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+
+        // 11. 空白处 -> 可视化全部
+        document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        document.getElementById('codeInput').selectionStart = document.getElementById('codeInput').selectionEnd = S.indexOf('\n\n');
+        window.fireMenuAtPoint(300, window.innerHeight - 8);
+        check(!menu.hidden && menu.children.length === 1 && menu.children[0].textContent === '可视化全部', '空白处菜单为 可视化全部');
+        menu.children[0].click();
+        check(state.windows.length === 5, '可视化全部创建 5 个顶层变量浮窗');
+        const paths = state.windows.map((w) => w.path.join('.')).sort();
+        check(paths.join(',') === 'BASE,Config,Single,a,b', '浮窗集合为 BASE,Config,Single,a,b');
+
+        // 12. 值模式编辑（Single = 42 -> 43）
+        const singleWin = state.windows.find((w) => w.path.join('.') === 'Single');
+        let sw = document.querySelector('.float-window[data-win-id="' + singleWin.id + '"]');
+        check(singleWin.mode === 'value' && sw.querySelector('.vf-input').value === '42', 'Single 浮窗默认值模式');
+        const vfInput = sw.querySelector('.vf-input');
+        vfInput.value = '43';
+        vfInput.dispatchEvent(new Event('change', { bubbles: true }));
+        check(state.text.indexOf('local Single = 43') >= 0, '值模式数字写回');
+        await sleep(60);
+        const typeSel = document.querySelector('.float-window[data-win-id="' + singleWin.id + '"] .vf-select');
+        typeSel.value = 'string';
+        typeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        check(state.text.indexOf('local Single = ""') >= 0, '值模式类型转换为 string');
+        await sleep(60);
+
+        // 13. 代码模式编辑（Config.nested）
+        const nestedWin = openWindow(['Config', 'nested']);
+        let nw = document.querySelector('.float-window[data-win-id="' + nestedWin.id + '"]');
+        check(nestedWin.mode === 'table', '字段浮窗默认表格模式');
+        const modeSel = nw.querySelector('.float-mode');
+        check(Array.from(modeSel.options).map((o) => o.value).join(',') === 'table,value,code', '表节点提供 表格/值/代码 三种模式');
+        modeSel.value = 'code';
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        nw = document.querySelector('.float-window[data-win-id="' + nestedWin.id + '"]');
+        const codeArea = nw.querySelector('.float-code-area');
+        check(!!codeArea && codeArea.value.indexOf('a = 1') >= 0, '代码模式显示原始片段');
+        codeArea.value = '{ a = 2, b = "x" }';
+        codeArea.dispatchEvent(new Event('change', { bubbles: true }));
+        check(state.text.indexOf('nested = { a = 2, b = "x" }') >= 0, '代码模式写回源码');
+        await sleep(60);
+
+        // 14. 失效处理：删除声明后浮窗保持并提示
+        const beforeDel = state.text;
+        const singlePos = beforeDel.indexOf('local Single');
+        const singleWin2 = state.windows.find((w) => w.path.join('.') === 'Single');
+        postEdit(singlePos, singlePos + 'local Single = ""\n'.length, '', '');
+        await sleep(60);
+        const sw2 = document.querySelector('.float-window[data-win-id="' + singleWin2.id + '"]');
+        check(!!sw2 && !!sw2.querySelector('.float-missing'), '声明删除后浮窗提示已失效');
+        check(sw2.querySelector('.float-missing').textContent.indexOf('声明或字段已不存在：Single') >= 0, '失效文案包含字段路径');
+        // 恢复源码
+        postEdit(singlePos, singlePos, 'local Single = ""\n', '');
+        await sleep(60);
+        check(!!document.querySelector('.float-window[data-win-id="' + singleWin2.id + '"] .vf-input'), '恢复定义后浮窗自动恢复');
+
+        // 15. 关闭浮窗
+        const closes = document.querySelectorAll('.float-close');
+        const beforeCount = state.windows.length;
+        closes[closes.length - 1].click();
+        check(state.windows.length === beforeCount - 1, '关闭按钮移除浮窗');
+
+        // 16. 工具栏按钮：可视化全部
+        document.getElementById('btnVisualizeAll').click();
+        check(state.windows.length === 5, '工具栏可视化全部补齐到 5 个浮窗');
+        check(document.getElementById('dirtyBadge').hidden === false, '未保存标记显示');
+
+        // 17. 网格结构编辑：添加子节点 / 复制粘贴 / 删除节点
+        const cfgWinId = state.windows.find((w) => w.path.join('.') === 'Config').id;
+        let cfgEl = document.querySelector('.float-window[data-win-id="' + cfgWinId + '"]');
+        let cfgTbody = cfgEl.querySelector('tbody');
+        cfgTbody.children[0].querySelector('.node-btn').click();
+        await sleep(60);
+        check(state.text.indexOf('[10] = ""') >= 0, '添加子节点生成 [10] = ""');
+        const rowByKey = (el, key) => {
+          const rows = Array.from(el.querySelectorAll('tbody tr'));
+          return rows.find((tr) => {
+            const k = tr.querySelector('.tree-key');
+            return k && k.textContent === key;
+          }) || null;
+        };
+        cfgEl = document.querySelector('.float-window[data-win-id="' + cfgWinId + '"]');
+        const nestedRow = rowByKey(cfgEl, 'nested');
+        check(!!nestedRow, '找到 nested 行');
+        nestedRow.querySelectorAll('.node-btn')[1].click();
+        check(!!state.clipboard && state.clipboard.key === 'nested', '复制节点写入剪贴板');
+        cfgEl = document.querySelector('.float-window[data-win-id="' + cfgWinId + '"]');
+        cfgTbody = cfgEl.querySelector('tbody');
+        cfgTbody.children[0].querySelectorAll('.node-btn')[2].click();
+        await sleep(60);
+        check((state.text.match(/nested = /g) || []).length === 2, '粘贴后出现两个 nested');
+        cfgEl = document.querySelector('.float-window[data-win-id="' + cfgWinId + '"]');
+        const nestedRows = Array.from(cfgEl.querySelectorAll('tbody tr')).filter((tr) => {
+          const k = tr.querySelector('.tree-key');
+          return k && k.textContent === 'nested';
+        });
+        check(nestedRows.length === 2, '表格中显示两行 nested');
+        const delBtns = nestedRows[1].querySelectorAll('.node-btn');
+        delBtns[delBtns.length - 1].click();
+        await sleep(60);
+        check((state.text.match(/nested = /g) || []).length === 1, '删除节点后恢复单个 nested');
+
+        // 18. 列头重命名（全文档生效）
+        cfgEl = document.querySelector('.float-window[data-win-id="' + cfgWinId + '"]');
+        const ths = Array.from(cfgEl.querySelectorAll('thead th'));
+        const nameTh = ths.find((th) => th.textContent === 'name');
+        check(!!nameTh, '表头存在 name 列');
+        nameTh.click();
+        const thEdit = nameTh.querySelector('input.grid-th-edit');
+        check(!!thEdit, '列头点击出现重命名输入框');
+        thEdit.value = 'title';
+        thEdit.dispatchEvent(new Event('blur'));
+        await sleep(60);
+        check(state.text.indexOf('title = "新配置"') >= 0, '列头重命名全文档生效（name → title）');
+
+        // 19. 运行 Lua 输出面板
+        document.getElementById('btnRun').click();
+        check(document.getElementById('statusOverlay').textContent.indexOf('正在运行') >= 0, '点击运行显示运行中状态');
+        await sleep(60);
+        const op = document.getElementById('outputPanel');
+        check(!op.hidden && op.querySelector('.output-title').textContent === '运行完成', '输出面板标题为 运行完成');
+        check(op.querySelector('.output-body').textContent.indexOf('hello') >= 0, '输出面板显示 stdout');
+        op.querySelector('.output-close').click();
+        check(op.hidden, '关闭输出面板');
+
+        // 20. 函数参数定义与引用跳转
+        const T20 = state.text;
+        const pDefPos = T20.indexOf('Helper(p)') + 'Helper('.length;
+        openMenuForOffset(pDefPos, 300, 300);
+        check(!menu.hidden && menu.children[0].textContent === '局部变量暂不支持可视化: p', '参数定义处菜单禁用');
+        document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        const pRefPos = T20.indexOf('p + 1');
+        openMenuForOffset(pRefPos, 300, 300);
+        check(!menu.hidden && menu.children[0].textContent === '跳转到定义: p', '参数引用菜单为 跳转到定义: p');
+        menu.children[0].click();
+        check(document.getElementById('codeInput').selectionStart === pDefPos, '光标跳到参数定义处');
+        document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      } catch (e) {
+        failed++;
+        results.push('FAIL exception: ' + (e && e.stack ? e.stack : e));
+      }
+      out();
+    })();
+  }
+})();
+</script>
+</body>
+</html>
