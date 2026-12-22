@@ -15,15 +15,15 @@ function findWindow(path) {
 function defaultRect() {
   const layer = els.floatLayer;
   const count = state.windows.length;
-  const maxW = Math.max(340, layer.clientWidth - 40);
-  const maxH = Math.max(200, layer.clientHeight - 36);
-  const w = Math.min(680, maxW);
-  const h = Math.min(400, maxH);
+  const lw = layer.clientWidth || 320;
+  const lh = layer.clientHeight || 480;
+  const w = Math.max(160, Math.min(680, lw - 16));
+  const h = Math.max(140, Math.min(400, lh - 32));
   return {
     w,
     h,
-    x: Math.max(0, Math.min(24 + (count % 7) * 28, layer.clientWidth - w - 8)),
-    y: Math.max(0, Math.min(16 + (count % 7) * 24, layer.clientHeight - h - 8)),
+    x: Math.max(0, Math.min(8 + (count % 7) * 20, lw - w - 8)),
+    y: Math.max(0, Math.min(8 + (count % 7) * 20, lh - h - 8)),
   };
 }
 
@@ -69,9 +69,9 @@ function openWindow(path, mode) {
 }
 
 function visualizeAll() {
-  const targets = ctx.decls.filter((d) => d.kind === 'var' && d.node);
+  const targets = ctx.decls.filter((d) => (d.kind === 'var' && d.node) || d.kind === 'func');
   if (targets.length === 0) {
-    setStatus('没有可可视化的顶层变量', true);
+    setStatus('没有可可视化的顶层声明', true);
     return;
   }
   for (const d of targets) {
@@ -83,7 +83,7 @@ function visualizeAll() {
     }
   }
   renderFloats();
-  setStatus('可视化全部：' + targets.length + ' 个顶层变量', false);
+  setStatus('可视化全部：' + targets.length + ' 个顶层声明', false);
 }
 
 function windowInfo(win) {
@@ -107,6 +107,13 @@ function renderFloats() {
   layer.innerHTML = '';
   const sorted = state.windows.slice().sort((a, b) => a.z - b.z);
   for (const win of sorted) layer.appendChild(buildFloatWindow(win));
+  // 重建后 body 是全新元素，需在挂载到文档后再恢复各表格的滚动位置
+  for (const win of sorted) {
+    const g = win._gridRef;
+    if (!g || !g.body) continue;
+    if (win._scrollTop) g.body.scrollTop = win._scrollTop;
+    if (win._scrollLeft) g.body.scrollLeft = win._scrollLeft;
+  }
 }
 
 function buildFloatWindow(win) {
@@ -182,6 +189,13 @@ function buildFloatWindow(win) {
     body.appendChild(miss);
   } else if (win.mode === 'table' && info.node && info.node.type === 'table') {
     body.appendChild(buildGridMode(win, info));
+    win._gridRef.body = body;
+    renderGridRows(win);
+    body.addEventListener('scroll', () => {
+      win._scrollTop = body.scrollTop;
+      win._scrollLeft = body.scrollLeft;
+      renderGridRows(win);
+    }, { passive: true });
   } else if (win.mode === 'value') {
     body.appendChild(buildValueMode(win, info));
   } else {
@@ -231,8 +245,8 @@ function startResize(win, el, e) {
   const oh = win.h;
   const layer = els.floatLayer;
   function onMove(ev) {
-    const nw = Math.max(340, Math.min(layer.clientWidth - win.x, ow + ev.clientX - sx));
-    const nh = Math.max(200, Math.min(layer.clientHeight - win.y, oh + ev.clientY - sy));
+    const nw = Math.max(160, Math.min(Math.max(160, layer.clientWidth - win.x), ow + ev.clientX - sx));
+    const nh = Math.max(140, Math.min(Math.max(140, layer.clientHeight - win.y), oh + ev.clientY - sy));
     win.w = nw;
     win.h = nh;
     el.style.width = nw + 'px';
@@ -256,14 +270,68 @@ function applyEdits(edits, statusMsg) {
     state.isDirty = true;
     vscodeApi.postMessage({ type: 'edit', start: e.start, end: e.end, newText: e.newText });
   }
-  els.codeInput.value = state.text;
   refreshForLocalEdit();
   if (statusMsg) setStatus(statusMsg, false);
 }
 
-// 重写某个表节点的源码内容（结构编辑用，重新序列化整段 { ... }）
-function rewriteTable(node, statusMsg) {
-  postEdit(node.rangeStart, node.rangeEnd, LuaParser.serializeNode(node), statusMsg);
+// 计算单个表项的源码文本（仅用于新增节点），indent 用于嵌套表的续行对齐
+function entryRender(child, indent) {
+  return LuaParser.serializeEntry(child, indent);
+}
+
+// 读取目标表的排版风格
+function tableStyle(node) {
+  return { multiline: !!node.multiline, indent: node.indent || '    ' };
+}
+
+// 原地插入一个表项：只新增文本，不动现有源码，从而保留注释与排版
+// rawText 为复制来源的原始文本片段时直接使用，不做任何格式化
+function insertEntry(node, child, statusMsg, rawText) {
+  const { multiline, indent } = tableStyle(node);
+  const text = rawText !== undefined ? rawText : entryRender(child, indent);
+  if (node.children.length === 0) {
+    if (multiline) {
+      // 空的多行表：在右花括号前插入带缩进的一行
+      postEdit(node.rangeEnd - 1, node.rangeEnd - 1, indent + text + '\n', statusMsg);
+    } else {
+      postEdit(node.rangeStart + 1, node.rangeStart + 1, text, statusMsg);
+    }
+    return;
+  }
+  const last = node.children[node.children.length - 1];
+  if (last.sepEnd !== undefined) {
+    // 最后一项后已有分隔符，在其后插入新项
+    postEdit(last.sepEnd, last.sepEnd, (multiline ? '\n' + indent : ' ') + text, statusMsg);
+  } else {
+    // 最后一项后无分隔符，补分隔符再插入
+    postEdit(last.entryEnd, last.entryEnd, (multiline ? ',\n' + indent : ', ') + text, statusMsg);
+  }
+}
+
+// 原地删除一个表项：连同分隔符一起删除，保留其余原文
+function deleteEntry(parent, child, statusMsg) {
+  const idx = parent.children.indexOf(child);
+  if (idx < 0) return;
+  const text = state.text;
+  let start = child.entryStart;
+  let end = child.entryEnd;
+  if (child.sepEnd !== undefined) {
+    end = child.sepEnd; // 删除项及紧随其后的逗号/分号
+  } else if (idx > 0) {
+    const prev = parent.children[idx - 1];
+    start = prev.sepEnd !== undefined ? prev.sepEnd : prev.entryEnd; // 删除前一项后的分隔符
+  }
+  // 若该项独占一行（多行表常见排版），连同所在行缩进与换行一并删除，避免留下空行
+  if (idx === 0 || child.sepEnd !== undefined) {
+    const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+    let tail = end;
+    while (tail < text.length && (text[tail] === ' ' || text[tail] === '\t' || text[tail] === '\r')) tail++;
+    if (text[tail] === '\n' && /^[ \t]*$/.test(text.slice(lineStart, start))) {
+      start = lineStart;
+      end = tail + 1;
+    }
+  }
+  postEdit(start, end, '', statusMsg);
 }
 
 function renameNodeKey(node, parent, newKey) {
@@ -278,10 +346,7 @@ function toggleNodeKeyType(node, parent) {
 }
 
 function deleteNode(node, parent) {
-  const idx = parent.children.indexOf(node);
-  if (idx < 0) return;
-  parent.children.splice(idx, 1);
-  rewriteTable(parent, '已删除节点');
+  deleteEntry(parent, node, '已删除节点');
 }
 
 function addChild(node) {
@@ -290,26 +355,48 @@ function addChild(node) {
     type: 'string', key: spec.key, keyIsString: spec.keyIsString,
     value: '', raw: '""', valueStart: -1, valueEnd: -1, keyStart: 0, keyEnd: 0,
   };
-  node.children.push(child);
-  rewriteTable(node, '已添加子节点: ' + spec.key);
+  insertEntry(node, child, '已添加子节点: ' + spec.key);
 }
 
 function copyNode(node) {
-  state.clipboard = LuaParser.cloneNode(node);
+  const clip = LuaParser.cloneNode(node);
+  // 记录原始源码片段（含尾随分隔符），粘贴时原样插入，避免重新格式化
+  const end = node.sepEnd !== undefined ? node.sepEnd : node.entryEnd;
+  clip._src = state.text.slice(node.entryStart, end);
+  if (node.keyStart !== undefined) {
+    clip._keyStart = node.keyStart - node.entryStart;
+    clip._keyEnd = node.keyEnd - node.entryStart;
+  }
+  state.clipboard = clip;
   setStatus('已复制节点: ' + node.key, false);
+}
+
+// 粘贴时若键名冲突，只在原始文本中替换键的部分，其余字符保持不变
+function patchClipboardKey(clip, spec) {
+  if (typeof clip._keyStart !== 'number' || typeof clip._src !== 'string') return null;
+  const replacement = clip.keyIsString ? LuaParser.renderKeyText(spec.key, true) : spec.key;
+  return clip._src.slice(0, clip._keyStart) + replacement + clip._src.slice(clip._keyEnd);
 }
 
 function pasteNode(node) {
   if (!state.clipboard) { setStatus('剪贴板为空，请先复制节点', true); return; }
-  node.children.push(LuaParser.cloneNode(state.clipboard));
-  rewriteTable(node, '已粘贴节点');
+  const child = LuaParser.cloneNode(state.clipboard);
+  let text = child._src;
+  if (child.keyStart !== undefined) {
+    const spec = LuaParser.uniqueKey(node, child.key, child.keyIsString);
+    if (spec.key !== child.key || spec.keyIsString !== child.keyIsString) {
+      const patched = patchClipboardKey(child, spec);
+      if (patched !== null) text = patched;
+      else text = undefined; // 缺少原始片段时退回序列化
+    }
+    child.key = spec.key;
+    child.keyIsString = spec.keyIsString;
+  }
+  insertEntry(node, child, '已粘贴节点', text);
 }
 
 function deleteField(child, parent) {
-  const idx = parent.children.indexOf(child);
-  if (idx < 0) return;
-  parent.children.splice(idx, 1);
-  rewriteTable(parent, '已删除字段');
+  deleteEntry(parent, child, '已删除字段');
 }
 
 function renameColumn(root, colKey, colIsString, newKey) {
@@ -320,6 +407,10 @@ function renameColumn(root, colKey, colIsString, newKey) {
   applyEdits(nodes.map((n) => ({ start: n.keyStart, end: n.keyEnd, newText: LuaParser.renderKeyText(newKey, colIsString) })),
     '已重命名字段: ' + newKey);
 }
+
+const GRID_VIRTUALIZE_THRESHOLD = 200;
+const GRID_OVERSCAN = 12;
+const GRID_ROW_H = 30; // 与 webview.css 中 table.grid td 的高度保持一致
 
 function buildGridMode(win, info) {
   const node = info.node;
@@ -371,123 +462,173 @@ function buildGridMode(win, info) {
   table.appendChild(thead);
 
   const tbody = document.createElement('tbody');
-  for (const row of rows) {
-    const tr = document.createElement('tr');
-    const tdNum = document.createElement('td');
-    tdNum.className = 'row-num';
-    tdNum.textContent = String(row.number);
-    tr.appendChild(tdNum);
-
-    const tdNode = document.createElement('td');
-    tdNode.className = 'node-cell';
-    const indent = document.createElement('span');
-    indent.style.display = 'inline-block';
-    indent.style.width = row.depth * 14 + 'px';
-    tdNode.appendChild(indent);
-
-    const hasChildTables = row.node.children.some((c) => c.type === 'table');
-    if (hasChildTables) {
-      const btn = document.createElement('span');
-      btn.className = 'fold-btn';
-      const collapsed = win.collapsed.has(row.pathKey);
-      btn.textContent = collapsed ? '▸' : '▾';
-      btn.title = collapsed ? '展开' : '折叠';
-      btn.addEventListener('click', () => {
-        if (win.collapsed.has(row.pathKey)) win.collapsed.delete(row.pathKey);
-        else win.collapsed.add(row.pathKey);
-        renderFloats();
-      });
-      tdNode.appendChild(btn);
-    } else {
-      const sp = document.createElement('span');
-      sp.className = 'fold-spacer';
-      tdNode.appendChild(sp);
-    }
-
-    const isRoot = row.depth === 0;
-    const keySpan = document.createElement('span');
-    keySpan.className = 'tree-key ' + (isRoot ? 'root' : row.node.keyIsString ? 'str' : 'num');
-    keySpan.textContent = isRoot
-      ? win.path[win.path.length - 1]
-      : row.node.keyIsString ? row.node.key : '[' + row.node.key + ']';
-    tdNode.appendChild(keySpan);
-
-    if (!isRoot && row.node.keyStart !== undefined) {
-      keySpan.title = '点击重命名键名';
-      keySpan.style.cursor = 'pointer';
-      keySpan.addEventListener('click', () => {
-        const input = document.createElement('input');
-        input.className = 'tree-key-edit';
-        input.value = row.node.key;
-        keySpan.replaceWith(input);
-        input.focus();
-        input.select();
-        const commit = () => renameNodeKey(row.node, row.parent, input.value);
-        input.addEventListener('blur', commit);
-        input.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') commit();
-          if (e.key === 'Escape') renderFloats();
-        });
-      });
-
-      const typeBtn = document.createElement('button');
-      typeBtn.className = 'key-type-btn';
-      typeBtn.textContent = row.node.keyIsString ? 'Aa' : '123';
-      typeBtn.title = '切换键类型（字符串 / 数字）';
-      typeBtn.addEventListener('click', () => toggleNodeKeyType(row.node, row.parent));
-      tdNode.appendChild(typeBtn);
-    }
-
-    if (row.node.children.length > 0) {
-      const cnt = document.createElement('span');
-      cnt.className = 'tree-count';
-      cnt.textContent = '{' + row.node.children.length + '}';
-      tdNode.appendChild(cnt);
-    }
-
-    const addBtn = document.createElement('button');
-    addBtn.className = 'node-btn';
-    addBtn.textContent = '+';
-    addBtn.title = '添加子节点';
-    addBtn.addEventListener('click', () => addChild(row.node));
-    tdNode.appendChild(addBtn);
-
-    const copyBtn = document.createElement('button');
-    copyBtn.className = 'node-btn';
-    copyBtn.textContent = '复制';
-    copyBtn.title = '复制该节点（含子树）';
-    copyBtn.addEventListener('click', () => copyNode(row.node));
-    tdNode.appendChild(copyBtn);
-
-    const pasteBtn = document.createElement('button');
-    pasteBtn.className = 'node-btn';
-    pasteBtn.textContent = '粘贴';
-    pasteBtn.title = '将剪贴板节点粘贴为子节点';
-    pasteBtn.addEventListener('click', () => pasteNode(row.node));
-    tdNode.appendChild(pasteBtn);
-
-    if (!isRoot) {
-      const delBtn = document.createElement('button');
-      delBtn.className = 'node-btn danger';
-      delBtn.textContent = 'x';
-      delBtn.title = '删除该节点';
-      delBtn.addEventListener('click', () => deleteNode(row.node, row.parent));
-      tdNode.appendChild(delBtn);
-    }
-    tr.appendChild(tdNode);
-
-    for (const col of columns) {
-      const td = document.createElement('td');
-      td.className = 'cell';
-      const child = row.node.children.find((c) => c.key === col.key && !!c.keyIsString === col.isString);
-      if (child && child.type !== 'table') td.appendChild(buildScalarCell(child, row.node));
-      tr.appendChild(td);
-    }
-    tbody.appendChild(tr);
-  }
   table.appendChild(tbody);
   wrap.appendChild(table);
+
+  win._gridRef = { win, columns, rows, tbody, body: null };
   return wrap;
+}
+
+function buildGridRow(g, i) {
+  const win = g.win;
+  const columns = g.columns;
+  const row = g.rows[i];
+  const tr = document.createElement('tr');
+  const tdNum = document.createElement('td');
+  tdNum.className = 'row-num';
+  tdNum.textContent = String(row.number);
+  tr.appendChild(tdNum);
+
+  const tdNode = document.createElement('td');
+  tdNode.className = 'node-cell';
+  const indent = document.createElement('span');
+  indent.style.display = 'inline-block';
+  indent.style.width = row.depth * 14 + 'px';
+  tdNode.appendChild(indent);
+
+  const hasChildTables = row.node.children.some((c) => c.type === 'table');
+  if (hasChildTables) {
+    const btn = document.createElement('span');
+    btn.className = 'fold-btn';
+    const collapsed = win.collapsed.has(row.pathKey);
+    btn.textContent = collapsed ? '▸' : '▾';
+    btn.title = collapsed ? '展开' : '折叠';
+    btn.addEventListener('click', () => {
+      if (win.collapsed.has(row.pathKey)) win.collapsed.delete(row.pathKey);
+      else win.collapsed.add(row.pathKey);
+      renderFloats();
+    });
+    tdNode.appendChild(btn);
+  } else {
+    const sp = document.createElement('span');
+    sp.className = 'fold-spacer';
+    tdNode.appendChild(sp);
+  }
+
+  const isRoot = row.depth === 0;
+  const keySpan = document.createElement('span');
+  keySpan.className = 'tree-key ' + (isRoot ? 'root' : row.node.keyIsString ? 'str' : 'num');
+  keySpan.textContent = isRoot
+    ? win.path[win.path.length - 1]
+    : row.node.keyIsString ? row.node.key : '[' + row.node.key + ']';
+  tdNode.appendChild(keySpan);
+
+  if (!isRoot && row.node.keyStart !== undefined) {
+    keySpan.title = '点击重命名键名';
+    keySpan.style.cursor = 'pointer';
+    keySpan.addEventListener('click', () => {
+      const input = document.createElement('input');
+      input.className = 'tree-key-edit';
+      input.value = row.node.key;
+      keySpan.replaceWith(input);
+      input.focus();
+      input.select();
+      const commit = () => renameNodeKey(row.node, row.parent, input.value);
+      input.addEventListener('blur', commit);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') commit();
+        if (e.key === 'Escape') renderFloats();
+      });
+    });
+
+    const typeBtn = document.createElement('button');
+    typeBtn.className = 'key-type-btn';
+    typeBtn.textContent = row.node.keyIsString ? 'Aa' : '123';
+    typeBtn.title = '切换键类型（字符串 / 数字）';
+    typeBtn.addEventListener('click', () => toggleNodeKeyType(row.node, row.parent));
+    tdNode.appendChild(typeBtn);
+  }
+
+  if (row.node.children.length > 0) {
+    const cnt = document.createElement('span');
+    cnt.className = 'tree-count';
+    cnt.textContent = '{' + row.node.children.length + '}';
+    tdNode.appendChild(cnt);
+  }
+
+  const addBtn = document.createElement('button');
+  addBtn.className = 'node-btn';
+  addBtn.textContent = '+';
+  addBtn.title = '添加子节点';
+  addBtn.addEventListener('click', () => addChild(row.node));
+  tdNode.appendChild(addBtn);
+
+  const copyBtn = document.createElement('button');
+  copyBtn.className = 'node-btn';
+  copyBtn.textContent = '复制';
+  copyBtn.title = '复制该节点（含子树）';
+  copyBtn.addEventListener('click', () => copyNode(row.node));
+  tdNode.appendChild(copyBtn);
+
+  const pasteBtn = document.createElement('button');
+  pasteBtn.className = 'node-btn';
+  pasteBtn.textContent = '粘贴';
+  pasteBtn.title = '将剪贴板节点粘贴为子节点';
+  pasteBtn.addEventListener('click', () => pasteNode(row.node));
+  tdNode.appendChild(pasteBtn);
+
+  if (!isRoot) {
+    const delBtn = document.createElement('button');
+    delBtn.className = 'node-btn danger';
+    delBtn.textContent = 'x';
+    delBtn.title = '删除该节点';
+    delBtn.addEventListener('click', () => deleteNode(row.node, row.parent));
+    tdNode.appendChild(delBtn);
+  }
+  tr.appendChild(tdNode);
+
+  for (const col of columns) {
+    const td = document.createElement('td');
+    td.className = 'cell';
+    const child = row.node.children.find((c) => c.key === col.key && !!c.keyIsString === col.isString);
+    if (child && child.type !== 'table') td.appendChild(buildScalarCell(child, row.node));
+    tr.appendChild(td);
+  }
+  return tr;
+}
+
+function fillGridRows(g, first, last) {
+  const total = g.rows.length;
+  const colSpan = 2 + g.columns.length;
+  g.tbody.textContent = '';
+  if (first > 0) {
+    const tr = document.createElement('tr');
+    tr.style.height = (first * GRID_ROW_H) + 'px';
+    const td = document.createElement('td');
+    td.colSpan = colSpan;
+    td.style.padding = '0';
+    td.style.border = 'none';
+    tr.appendChild(td);
+    g.tbody.appendChild(tr);
+  }
+  for (let i = first; i < last; i++) g.tbody.appendChild(buildGridRow(g, i));
+  if (last < total) {
+    const tr = document.createElement('tr');
+    tr.style.height = ((total - last) * GRID_ROW_H) + 'px';
+    const td = document.createElement('td');
+    td.colSpan = colSpan;
+    td.style.padding = '0';
+    td.style.border = 'none';
+    tr.appendChild(td);
+    g.tbody.appendChild(tr);
+  }
+}
+
+function renderGridRows(win) {
+  const g = win._gridRef;
+  if (!g) return;
+  const total = g.rows.length;
+  if (total <= GRID_VIRTUALIZE_THRESHOLD) {
+    fillGridRows(g, 0, total);
+    return;
+  }
+  const body = g.body;
+  const top = win._scrollTop || 0;
+  const viewH = (body && body.clientHeight) || 400;
+  let first = Math.max(0, Math.floor(top / GRID_ROW_H) - GRID_OVERSCAN);
+  let last = Math.min(total, Math.ceil((top + viewH) / GRID_ROW_H) + GRID_OVERSCAN);
+  if (last <= first) last = Math.min(total, first + GRID_OVERSCAN * 2 + 10);
+  fillGridRows(g, first, last);
 }
 
 function buildScalarCell(node, parent) {
@@ -689,17 +830,88 @@ function buildCodeMode(win, info) {
   const wrap = document.createElement('div');
   wrap.className = 'code-mode';
 
+  const editor = document.createElement('div');
+  editor.className = 'float-code-wrap';
+
+  // 行号列（独立于滚动区，纵向滚动时用 transform 跟随）
+  const gutter = document.createElement('div');
+  gutter.className = 'float-code-gutter';
+  const gutterInner = document.createElement('div');
+  gutterInner.className = 'float-code-gutter-inner';
+  gutter.appendChild(gutterInner);
+  editor.appendChild(gutter);
+
+  // 滚动区：高亮层 + 透明输入层叠加
+  const scroll = document.createElement('div');
+  scroll.className = 'float-code-scroll';
+  const inner = document.createElement('div');
+  inner.className = 'float-code-inner';
+
+  const pre = document.createElement('pre');
+  pre.className = 'float-code-highlight';
+  pre.setAttribute('aria-hidden', 'true');
+  pre.innerHTML = highlightLua(code);
+
   const ta = document.createElement('textarea');
   ta.className = 'float-code-area';
   ta.spellcheck = false;
   ta.wrap = 'off';
   ta.value = code;
+
+  inner.appendChild(pre);
+  inner.appendChild(ta);
+  scroll.appendChild(inner);
+  editor.appendChild(scroll);
+  wrap.appendChild(editor);
+
+  // 生成行号
+  const lineCount = code.split('\n').length;
+  let g = '';
+  for (let i = 1; i <= lineCount; i++) g += '<div class="float-code-gutter-line">' + i + '</div>';
+  gutterInner.innerHTML = g;
+
+  scroll.addEventListener('scroll', () => {
+    gutterInner.style.transform = 'translateY(' + -scroll.scrollTop + 'px)';
+  }, { passive: true });
+
+  // 实时同步状态：片段起点固定，终点随编辑变化
+  let curVal = code;
+
   ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const s = ta.selectionStart;
+      const epos = ta.selectionEnd;
+      ta.setRangeText('    ', s, epos, 'end');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       ta.blur();
     }
   });
+
+  // 输入时立即同步源码与扩展，不重建浮窗（避免打断编辑）
+  ta.addEventListener('input', () => {
+    const val = ta.value;
+    if (val === curVal) return;
+    if (!val.trim()) return; // 清空暂不写回，失焦时统一处理
+    const d = computeDiff(curVal, val);
+    const gStart = info.range.start + d.start;
+    const gEnd = info.range.start + d.end;
+    state.text = state.text.slice(0, gStart) + d.newText + state.text.slice(gEnd);
+    curVal = val;
+    sendHostEdit(gStart, gEnd, d.newText);
+    updateToolbar();
+    pre.innerHTML = highlightLua(val);
+    const lc = val.split('\n').length;
+    let g = '';
+    for (let i = 1; i <= lc; i++) g += '<div class="float-code-gutter-line">' + i + '</div>';
+    gutterInner.innerHTML = g;
+    gutterInner.style.transform = 'translateY(' + -scroll.scrollTop + 'px)';
+  });
+
   ta.addEventListener('change', () => {
     const val = ta.value;
     if (val === code) return;
@@ -708,13 +920,21 @@ function buildCodeMode(win, info) {
       renderFloats();
       return;
     }
-    postEdit(info.range.start, info.range.end, val, '已写回代码：' + win.path.join('.'));
+    if (val !== curVal) {
+      const d = computeDiff(curVal, val);
+      const gStart = info.range.start + d.start;
+      const gEnd = info.range.start + d.end;
+      state.text = state.text.slice(0, gStart) + d.newText + state.text.slice(gEnd);
+      curVal = val;
+      sendHostEdit(gStart, gEnd, d.newText);
+    }
+    setStatus('已写回代码：' + win.path.join('.'), false);
+    refreshForLocalEdit();
   });
-  wrap.appendChild(ta);
 
   const hint = document.createElement('div');
   hint.className = 'float-code-hint';
-  hint.textContent = '编辑后失焦或按 Ctrl+Enter 写回源码（偏移 ' + info.range.start + '..' + info.range.end + '）';
+  hint.textContent = '编辑实时同步到源码（偏移 ' + info.range.start + '..' + info.range.end + '）';
   wrap.appendChild(hint);
   return wrap;
 }

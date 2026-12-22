@@ -2,215 +2,13 @@
 
 const vscode = require('vscode');
 const path = require('path');
-const { spawn } = require('child_process');
+const LuaParser = require('./media/parser.js');
 
-const VIEW_TYPE = 'luaScriptView.editor';
+const VIEW_ID = 'luaview.floats';
 
-// 依次尝试可用的 Lua 解释器候选
-function luaCandidates() {
-  const list = [];
-  const cfg = vscode.workspace.getConfiguration('luaScriptView');
-  const configured = cfg.get('luaPath');
-  if (configured) list.push(configured);
-  if (process.env.LUA_PATH) list.push(process.env.LUA_PATH);
-  list.push('lua');
-  list.push('G:\\soluna\\bin\\msvc\\release\\lua.exe');
-  return list;
-}
-
-function runWithLua(cmd, text) {
-  return new Promise((resolve) => {
-    let child;
-    try {
-      child = spawn(cmd, ['-'], { windowsHide: true });
-    } catch (e) {
-      resolve({ notFound: true, output: '无法启动 Lua 解释器: ' + String(e && e.message ? e.message : e), ok: false, code: -1 });
-      return;
-    }
-    let stdout = '';
-    let stderr = '';
-    let done = false;
-    const finish = (ok, output, code) => {
-      if (done) return;
-      done = true;
-      resolve({ ok, output, code });
-    };
-    const timer = setTimeout(() => {
-      try { child.kill(); } catch (e) { /* 忽略 */ }
-      finish(false, '执行超时（10 秒）', -1);
-    }, 10000);
-    child.stdout.on('data', (d) => { stdout += d.toString(); });
-    child.stderr.on('data', (d) => { stderr += d.toString(); });
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      finish(false, '无法启动 Lua 解释器: ' + String(err && err.message ? err.message : err), -1);
-      child.stdout.removeAllListeners();
-      child.stderr.removeAllListeners();
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      finish(code === 0, (stdout + stderr).replace(/\r\n/g, '\n'), code);
-    });
-    child.stdin.on('error', () => { /* 忽略 EPIPE */ });
-    child.stdin.end(text);
-  });
-}
-
-async function runLua(text) {
-  const candidates = luaCandidates();
-  for (const cmd of candidates) {
-    const res = await runWithLua(cmd, text);
-    if (res.output.startsWith('无法启动 Lua 解释器:')) continue;
-    return res;
-  }
-  return {
-    ok: false,
-    code: -1,
-    output: '未找到可用的 Lua 解释器。请安装 Lua 并加入 PATH，或在设置 luaScriptView.luaPath 中指定。',
-  };
-}
-
-class LuaScriptViewProvider {
-  constructor(context) {
-    this.context = context;
-    this.mediaRoot = vscode.Uri.file(path.join(context.extensionPath, 'media'));
-  }
-
-  resolveCustomTextEditor(document, webviewPanel) {
-    const webview = webviewPanel.webview;
-    webview.options = {
-      enableScripts: true,
-      localResourceRoots: [this.mediaRoot],
-    };
-
-    const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'parser.js'));
-    const floatsUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'floats.js'));
-    const uiUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'webview.js'));
-    const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'webview.css'));
-    const fileName = path.basename(document.uri.fsPath || document.uri.path);
-
-    webview.html = `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<link rel="stylesheet" href="${styleUri}">
-<title>${escapeHtml(fileName)}</title>
-</head>
-<body>
-<div id="app">
-  <div id="toolbar">
-    <span class="brand">Lua 脚本视图</span>
-    <span id="fileName" class="file-name"></span>
-    <span id="dirtyBadge" class="dirty-badge" hidden>● 未保存</span>
-    <span class="spacer"></span>
-    <button id="btnVisualizeAll" class="tb-btn" title="为所有顶层变量创建可视化窗口">可视化全部</button>
-    <button id="btnRun" class="tb-btn" title="运行当前 Lua 脚本并查看输出">运行</button>
-    <span class="help" title="在代码中右键：定义名→可视化变量/字段；引用名→跳转到定义；空白处→可视化全部">(?)</span>
-  </div>
-  <div id="content">
-    <div id="editorWrap">
-      <div id="gutter"><div id="gutterInner"></div></div>
-      <div id="codePane">
-        <div id="codeInner">
-          <pre id="highlight" aria-hidden="true"></pre>
-          <textarea id="codeInput" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
-        </div>
-      </div>
-    </div>
-    <div id="floatLayer"></div>
-    <div id="statusOverlay"></div>
-    <div id="outputPanel" hidden></div>
-  </div>
-  <div id="contextMenu" hidden></div>
-</div>
-<script nonce="${nonce}" src="${scriptUri}"></script>
-<script nonce="${nonce}" src="${floatsUri}"></script>
-<script nonce="${nonce}" src="${uiUri}"></script>
-</body>
-</html>`;
-
-    let disposed = false;
-    const disposables = [];
-    let editQueue = Promise.resolve();
-
-    const post = (msg) => {
-      if (!disposed) webview.postMessage(msg);
-    };
-    const sendInit = () => {
-      post({
-        type: 'init',
-        text: document.getText(),
-        fileName,
-        isDirty: document.isDirty,
-      });
-    };
-
-    disposables.push(
-      webview.onDidReceiveMessage((msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'ready') {
-          sendInit();
-          return;
-        }
-        if (msg.type === 'edit') {
-          // 串行应用编辑，保证顺序与 webview 端计算 diff 的顺序一致
-          editQueue = editQueue.then(async () => {
-            const start = Math.max(0, Math.min(Number(msg.start) || 0, document.getText().length));
-            const end = Math.max(start, Math.min(Number(msg.end) || 0, document.getText().length));
-            const newText = typeof msg.newText === 'string' ? msg.newText : '';
-            const edit = new vscode.WorkspaceEdit();
-            edit.replace(
-              document.uri,
-              new vscode.Range(document.positionAt(start), document.positionAt(end)),
-              newText
-            );
-            try {
-              await vscode.workspace.applyEdit(edit);
-            } catch (e) {
-              post({ type: 'editFailed', message: String(e && e.message ? e.message : e) });
-            }
-          });
-          return;
-        }
-        if (msg.type === 'setDirty') {
-          return;
-        }
-        if (msg.type === 'run') {
-          const text = typeof msg.text === 'string' ? msg.text : document.getText();
-          runLua(text).then((res) => {
-            post({ type: 'runResult', ok: res.ok, output: res.output, code: res.code });
-          });
-          return;
-        }
-      })
-    );
-
-    disposables.push(
-      vscode.workspace.onDidChangeTextDocument((e) => {
-        if (e.document !== document) return;
-        post({
-          type: 'update',
-          text: document.getText(),
-          isDirty: document.isDirty,
-        });
-      })
-    );
-
-    disposables.push(
-      vscode.workspace.onDidSaveTextDocument((doc) => {
-        if (doc !== document) return;
-        post({ type: 'saved', isDirty: document.isDirty });
-      })
-    );
-
-    webviewPanel.onDidDispose(() => {
-      disposed = true;
-      disposables.forEach((d) => d.dispose());
-    });
-  }
+function isLuaDocument(doc) {
+  if (!doc) return false;
+  return doc.languageId === 'lua' || /\.lua$/i.test(doc.uri.fsPath || doc.uri.path);
 }
 
 function escapeHtml(s) {
@@ -223,28 +21,245 @@ function escapeHtml(s) {
   }[c]));
 }
 
+class LuaViewProvider {
+  constructor(context) {
+    this.context = context;
+    this.mediaRoot = vscode.Uri.file(path.join(context.extensionPath, 'media'));
+    this.document = null; // 当前跟踪的 lua 文档
+    this.webview = null;
+    this.ready = false;
+    this.pending = []; // 视图未就绪时排队的消息（openWindow / visualizeAll）
+    this.editQueue = Promise.resolve();
+    this.viewDisposables = [];
+  }
+
+  setDocument(doc) {
+    if (doc === this.document) return;
+    this.document = doc;
+    this.postInit();
+  }
+
+  postInit() {
+    const doc = this.document;
+    this.post({
+      type: 'init',
+      text: doc ? doc.getText() : '',
+      fileName: doc ? path.basename(doc.uri.fsPath || doc.uri.path) : '',
+      isDirty: doc ? doc.isDirty : false,
+    });
+  }
+
+  post(msg) {
+    if (!msg) return;
+    if (!this.webview) {
+      if (msg.type === 'openWindow' || msg.type === 'visualizeAll') this.pending.push(msg);
+      return;
+    }
+    if (!this.ready) {
+      // ready 时会重新下发 init 并冲刷队列，init/update/saved 无需排队
+      if (msg.type !== 'init' && msg.type !== 'update' && msg.type !== 'saved') this.pending.push(msg);
+      return;
+    }
+    this.webview.postMessage(msg);
+  }
+
+  resolveWebviewView(webviewView) {
+    const webview = webviewView.webview;
+    this.disposeViewListeners();
+    this.webview = webview;
+    this.ready = false;
+
+    webview.options = {
+      enableScripts: true,
+      localResourceRoots: [this.mediaRoot],
+    };
+
+    const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'parser.js'));
+    const floatsUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'floats.js'));
+    const uiUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'webview.js'));
+    const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'webview.css'));
+
+    webview.html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${styleUri}">
+<title>Lua 视图</title>
+</head>
+<body>
+<div id="app">
+  <div id="toolbar">
+    <span class="brand">Lua 视图</span>
+    <span id="fileName" class="file-name"></span>
+    <span id="dirtyBadge" class="dirty-badge" hidden>● 未保存</span>
+    <span class="spacer"></span>
+    <button id="btnVisualizeAll" class="tb-btn" title="为所有顶层变量创建可视化窗口">可视化全部</button>
+    <span class="help" title="在编辑器中右键：定义名→可视化变量/字段；引用名→跳转到定义；空白处→可视化全部">(?)</span>
+  </div>
+  <div id="content">
+    <div id="emptyHint">打开 .lua 文件后，在编辑器中右键选择「可视化 / 跳转到定义」，或把光标放在变量 / 字段名上执行该命令。</div>
+    <div id="floatLayer"></div>
+    <div id="statusOverlay"></div>
+  </div>
+</div>
+<script nonce="${nonce}" src="${scriptUri}"></script>
+<script nonce="${nonce}" src="${floatsUri}"></script>
+<script nonce="${nonce}" src="${uiUri}"></script>
+</body>
+</html>`;
+
+    this.viewDisposables.push(
+      webview.onDidReceiveMessage((msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'ready') {
+          this.ready = true;
+          this.postInit();
+          const queued = this.pending;
+          this.pending = [];
+          for (const m of queued) webview.postMessage(m);
+          return;
+        }
+        if (msg.type === 'edit') {
+          this.applyEdit(msg);
+        }
+      })
+    );
+
+    this.viewDisposables.push(
+      webviewView.onDidDispose(() => {
+        if (this.webview === webview) {
+          this.webview = null;
+          this.ready = false;
+        }
+        this.disposeViewListeners();
+      })
+    );
+  }
+
+  disposeViewListeners() {
+    const list = this.viewDisposables;
+    this.viewDisposables = [];
+    for (const d of list) d.dispose();
+  }
+
+  applyEdit(msg) {
+    const doc = this.document;
+    if (!doc) return;
+    const webview = this.webview;
+    // 串行应用编辑，保证顺序与 webview 端计算 diff 的顺序一致
+    this.editQueue = this.editQueue.then(async () => {
+      const text = doc.getText();
+      const start = Math.max(0, Math.min(Number(msg.start) || 0, text.length));
+      const end = Math.max(start, Math.min(Number(msg.end) || 0, text.length));
+      const newText = typeof msg.newText === 'string' ? msg.newText : '';
+      const edit = new vscode.WorkspaceEdit();
+      edit.replace(
+        doc.uri,
+        new vscode.Range(doc.positionAt(start), doc.positionAt(end)),
+        newText
+      );
+      try {
+        await vscode.workspace.applyEdit(edit);
+      } catch (e) {
+        if (webview) {
+          webview.postMessage({ type: 'editFailed', message: String(e && e.message ? e.message : e) });
+        }
+      }
+    });
+  }
+}
+
+async function focusView() {
+  try {
+    await vscode.commands.executeCommand(VIEW_ID + '.focus');
+  } catch (e) {
+    // 聚焦失败时仍会排队消息，视图打开后再发送
+  }
+}
+
+async function actionAtCursor(provider) {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || !isLuaDocument(editor.document)) {
+    vscode.window.showInformationMessage('请在 .lua 编辑器中把光标放在变量 / 字段名上再执行该命令。');
+    return;
+  }
+  const doc = editor.document;
+  provider.setDocument(doc);
+
+  const ctx = LuaParser.parseLua(doc.getText());
+  const offset = doc.offsetAt(editor.selection.active);
+  const r = LuaParser.analyzeIdentifier(ctx, offset);
+
+  if (r.kind === 'FieldDef' || r.kind === 'TopLevelDef') {
+    const targetPath = r.kind === 'FieldDef' ? r.fieldPath : [r.name];
+    await focusView();
+    provider.post({ type: 'openWindow', path: targetPath });
+    return;
+  }
+
+  if (r.kind === 'LocalDef') {
+    vscode.window.showInformationMessage('局部变量暂不支持可视化：' + r.name);
+    return;
+  }
+
+  if (r.kind === 'Reference') {
+    if (r.hasDefinition && r.defPos >= 0) {
+      const pos = doc.positionAt(r.defPos);
+      editor.selection = new vscode.Selection(pos, pos);
+      editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+      vscode.window.setStatusBarMessage('已跳转到定义：' + r.defLabel, 3000);
+    } else {
+      vscode.window.showInformationMessage('未找到定义：' + r.name);
+    }
+    return;
+  }
+
+  // 空白处 / 非标识符：可视化全部
+  await visualizeAll(provider);
+}
+
+async function visualizeAll(provider) {
+  const editor = vscode.window.activeTextEditor;
+  if (editor && isLuaDocument(editor.document)) provider.setDocument(editor.document);
+  if (!provider.document) {
+    vscode.window.showInformationMessage('请先打开一个 .lua 文件。');
+    return;
+  }
+  await focusView();
+  provider.post({ type: 'visualizeAll' });
+}
+
 function activate(context) {
-  const provider = new LuaScriptViewProvider(context);
+  const provider = new LuaViewProvider(context);
+
+  const active = vscode.window.activeTextEditor;
+  if (active && isLuaDocument(active.document)) provider.document = active.document;
 
   context.subscriptions.push(
-    vscode.window.registerCustomEditorProvider(VIEW_TYPE, provider, {
+    vscode.window.registerWebviewViewProvider(VIEW_ID, provider, {
       webviewOptions: { retainContextWhenHidden: true },
-      supportsMultipleEditorsPerDocument: false,
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('luaScriptView.open', async (uri) => {
-      let target = uri;
-      if (!target && vscode.window.activeTextEditor) {
-        target = vscode.window.activeTextEditor.document.uri;
-      }
-      if (!target) {
-        vscode.window.showInformationMessage('请先打开一个 .lua 文件，或在资源管理器中右键 .lua 文件选择「用 Lua 脚本视图打开」。');
-        return;
-      }
-      await vscode.commands.executeCommand('vscode.openWith', target, VIEW_TYPE);
-    })
+    }),
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      if (editor && isLuaDocument(editor.document)) provider.setDocument(editor.document);
+    }),
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      if (e.document !== provider.document) return;
+      provider.post({ type: 'update', text: e.document.getText(), isDirty: e.document.isDirty });
+    }),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (doc !== provider.document) return;
+      provider.post({ type: 'saved', isDirty: doc.isDirty });
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (doc !== provider.document) return;
+      const ed = vscode.window.activeTextEditor;
+      provider.setDocument(ed && isLuaDocument(ed.document) ? ed.document : null);
+    }),
+    vscode.commands.registerCommand('luaScriptView.actionAtCursor', () => actionAtCursor(provider)),
+    vscode.commands.registerCommand('luaScriptView.visualizeAll', () => visualizeAll(provider))
   );
 }
 

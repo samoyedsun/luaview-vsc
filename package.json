@@ -1,66 +1,64 @@
 {
   "name": "luaview",
-  "displayName": "Lua Script View (Prototype)",
-  "description": "Lua 配置脚本可视化视图原型：自定义编辑器 + 右键变量/字段弹出表格浮窗",
-  "version": "0.0.2",
-  "publisher": "local-prototype",
+  "displayName": "Lua View",
+  "description": "Lua 脚本可视化视图：原生编辑器 + 侧边栏浮窗（表格 / 值 / 代码）",
+  "version": "0.0.7",
+  "publisher": "samoyedsun",
   "private": true,
   "engines": {
     "vscode": "^1.80.0"
   },
   "categories": [
-    "Other"
+    "Programming Languages",
+    "Visualization"
   ],
   "activationEvents": [
-    "onCustomEditor:luaScriptView.editor",
-    "onCommand:luaScriptView.open"
+    "onView:luaview.floats",
+    "onCommand:luaScriptView.actionAtCursor",
+    "onCommand:luaScriptView.visualizeAll",
+    "onLanguage:lua"
   ],
   "main": "./extension.js",
   "contributes": {
-    "customEditors": [
-      {
-        "viewType": "luaScriptView.editor",
-        "displayName": "Lua 脚本视图",
-        "selector": [
-          {
-            "filenamePattern": "*.lua"
-          }
-        ],
-        "priority": "option"
-      }
-    ],
-    "commands": [
-      {
-        "command": "luaScriptView.open",
-        "title": "用 Lua 脚本视图打开",
-        "category": "Lua 脚本视图"
-      }
-    ],
-    "menus": {
-      "editor/title": [
+    "viewsContainers": {
+      "activitybar": [
         {
-          "command": "luaScriptView.open",
-          "when": "resourceExtname == .lua && activeCustomEditorId != luaScriptView.editor",
-          "group": "navigation"
-        }
-      ],
-      "explorer/context": [
-        {
-          "command": "luaScriptView.open",
-          "when": "resourceExtname == .lua",
-          "group": "navigation"
+          "id": "luaview",
+          "title": "Lua 视图",
+          "icon": "media/icon.svg"
         }
       ]
     },
-    "configuration": {
-      "title": "Lua 脚本视图",
-      "properties": {
-        "luaScriptView.luaPath": {
-          "type": "string",
-          "default": "",
-          "description": "用于「运行」功能的 Lua 解释器路径。留空时依次尝试环境变量 LUA_PATH、PATH 中的 lua，以及内置回退路径。"
+    "views": {
+      "luaview": [
+        {
+          "type": "webview",
+          "id": "luaview.floats",
+          "name": "变量浮窗",
+          "icon": "media/icon.svg"
         }
+      ]
+    },
+    "commands": [
+      {
+        "command": "luaScriptView.actionAtCursor",
+        "title": "可视化 / 跳转到定义",
+        "category": "Lua 视图"
+      },
+      {
+        "command": "luaScriptView.visualizeAll",
+        "title": "可视化全部变量",
+        "category": "Lua 视图"
       }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "luaScriptView.actionAtCursor",
+          "when": "editorLangId == lua",
+          "group": "navigation"
+        }
+      ]
     }
   },
   "scripts": {

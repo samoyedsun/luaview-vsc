@@ -29,20 +29,13 @@ const els = {
   fileName: document.getElementById('fileName'),
   dirtyBadge: document.getElementById('dirtyBadge'),
   btnVisualizeAll: document.getElementById('btnVisualizeAll'),
-  btnRun: document.getElementById('btnRun'),
-  gutterInner: document.getElementById('gutterInner'),
-  codePane: document.getElementById('codePane'),
-  codeInner: document.getElementById('codeInner'),
-  highlight: document.getElementById('highlight'),
-  codeInput: document.getElementById('codeInput'),
+  emptyHint: document.getElementById('emptyHint'),
   floatLayer: document.getElementById('floatLayer'),
   statusOverlay: document.getElementById('statusOverlay'),
-  outputPanel: document.getElementById('outputPanel'),
-  contextMenu: document.getElementById('contextMenu'),
 };
 
 // ---------------------------------------------------------------------------
-// 代码高亮
+// 代码高亮（浮窗代码模式使用）
 // ---------------------------------------------------------------------------
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -142,17 +135,8 @@ function highlightLua(src) {
 }
 
 // ---------------------------------------------------------------------------
-// 编辑器渲染与同步
+// 源码同步与浮窗刷新
 // ---------------------------------------------------------------------------
-function renderEditor() {
-  els.highlight.innerHTML = highlightLua(state.text);
-  const lineCount = state.text.split('\n').length;
-  let g = '';
-  for (let i = 1; i <= lineCount; i++) g += '<div class="gutter-line">' + i + '</div>';
-  els.gutterInner.innerHTML = g;
-  els.gutterInner.style.transform = 'translateY(' + -els.codePane.scrollTop + 'px)';
-}
-
 function computeDiff(oldText, newText) {
   let p = 0;
   const minLen = Math.min(oldText.length, newText.length);
@@ -163,42 +147,21 @@ function computeDiff(oldText, newText) {
   return { start: p, end: oldText.length - s, newText: newText.slice(p, newText.length - s) };
 }
 
-// 把 state.text 同步到 textarea，并尽量保持原光标位置
-function syncCodeInput() {
-  if (els.codeInput.value === state.text) return;
-  const old = els.codeInput.value;
-  const oldPos = els.codeInput.selectionStart;
-  const d = computeDiff(old, state.text);
-  const oldMidEnd = d.end;
-  const newMidEnd = d.start + d.newText.length;
-  let pos = oldPos;
-  if (oldPos <= d.start) pos = oldPos;
-  else if (oldPos >= oldMidEnd) pos = oldPos + (newMidEnd - oldMidEnd);
-  else pos = d.start;
-  pos = Math.max(0, Math.min(state.text.length, pos));
-  els.codeInput.value = state.text;
-  if (document.activeElement === els.codeInput) {
-    try {
-      els.codeInput.setSelectionRange(pos, pos);
-    } catch (e) { /* ignore */ }
-  }
-}
-
 function refresh() {
   ctx = LuaParser.parseLua(state.text);
-  renderEditor();
   renderFloats();
   updateToolbar();
 }
 
 function updateToolbar() {
   els.fileName.textContent = state.fileName || '';
+  els.fileName.title = state.fileName || '';
   els.dirtyBadge.hidden = !state.isDirty;
+  if (els.emptyHint) els.emptyHint.hidden = !!state.fileName;
 }
 
 function refreshForLocalEdit() {
   ctx = LuaParser.parseLua(state.text);
-  renderEditor();
   renderFloats();
   updateToolbar();
 }
@@ -209,7 +172,6 @@ function postEdit(start, end, newText, statusMsg) {
   state.pendingEdits++;
   state.isDirty = true;
   vscodeApi.postMessage({ type: 'edit', start: start, end: end, newText: newText });
-  els.codeInput.value = state.text;
   refreshForLocalEdit();
   if (statusMsg) setStatus(statusMsg, false);
 }
@@ -233,185 +195,9 @@ function setStatus(msg, isError) {
 }
 
 // ---------------------------------------------------------------------------
-// 右键菜单与定位
+// 事件绑定与宿主消息
 // ---------------------------------------------------------------------------
-function hideMenu() {
-  els.contextMenu.hidden = true;
-  els.contextMenu.innerHTML = '';
-}
-
-function showMenu(items, x, y) {
-  els.contextMenu.innerHTML = '';
-  for (const it of items) {
-    const div = document.createElement('div');
-    div.className = 'ctx-item' + (it.enabled === false ? ' disabled' : '');
-    div.textContent = it.label;
-    if (it.enabled !== false) {
-      div.addEventListener('click', () => {
-        hideMenu();
-        it.action();
-      });
-    }
-    els.contextMenu.appendChild(div);
-  }
-  els.contextMenu.hidden = false;
-  els.contextMenu.style.left = x + 'px';
-  els.contextMenu.style.top = y + 'px';
-  const rect = els.contextMenu.getBoundingClientRect();
-  if (rect.right > window.innerWidth) els.contextMenu.style.left = Math.max(4, window.innerWidth - rect.width - 6) + 'px';
-  if (rect.bottom > window.innerHeight) els.contextMenu.style.top = Math.max(4, window.innerHeight - rect.height - 6) + 'px';
-}
-
-// 用高亮层（与源码逐字符对应）反算鼠标位置对应的文本偏移（UTF-16 下标）
-function offsetFromPoint(x, y) {
-  let offset = -1;
-  const prevVisibility = els.codeInput.style.visibility;
-  els.codeInput.style.visibility = 'hidden';
-  try {
-    if (document.caretRangeFromPoint) {
-      const range = document.caretRangeFromPoint(x, y);
-      if (range && els.highlight.contains(range.startContainer)) {
-        const pre = document.createRange();
-        pre.selectNodeContents(els.highlight);
-        pre.setEnd(range.startContainer, range.startOffset);
-        offset = pre.toString().length;
-      }
-    }
-  } catch (e) {
-    offset = -1;
-  }
-  els.codeInput.style.visibility = prevVisibility;
-  if (offset < 0) offset = els.codeInput.selectionStart || 0;
-  return Math.max(0, Math.min(state.text.length, offset));
-}
-
-function gotoOffset(pos) {
-  pos = Math.max(0, Math.min(state.text.length, pos));
-  const line = state.text.slice(0, pos).split('\n').length;
-  els.codePane.scrollTop = Math.max(0, (line - 4) * 22);
-  els.codeInput.focus();
-  try {
-    els.codeInput.setSelectionRange(pos, pos);
-  } catch (e) { /* ignore */ }
-  setStatus('已跳转到定义（第 ' + line + ' 行）', false);
-}
-
-function onContextMenu(e) {
-  e.preventDefault();
-  openMenuForOffset(offsetFromPoint(e.clientX, e.clientY), e.clientX, e.clientY);
-}
-
-function openMenuForOffset(offset, x, y) {
-  const r = LuaParser.analyzeIdentifier(ctx, offset);
-  const items = [];
-  if (r.kind === 'FieldDef') {
-    items.push({ label: '可视化字段: ' + r.fieldPath.join('.'), action: () => openWindow(r.fieldPath) });
-  } else if (r.kind === 'TopLevelDef') {
-    items.push({ label: '可视化变量: ' + r.name, action: () => openWindow([r.name]) });
-  } else if (r.kind === 'LocalDef') {
-    items.push({ label: '局部变量暂不支持可视化: ' + r.name, enabled: false });
-  } else if (r.kind === 'Reference') {
-    if (r.hasDefinition && r.defPos >= 0) {
-      items.push({ label: '跳转到定义: ' + r.defLabel, action: () => gotoOffset(r.defPos) });
-    } else {
-      items.push({ label: '未找到定义: ' + r.name, enabled: false });
-    }
-  } else {
-    items.push({ label: '可视化全部', action: () => visualizeAll() });
-  }
-  showMenu(items, x, y);
-}
-
-// ---------------------------------------------------------------------------
-// 事件绑定
-// ---------------------------------------------------------------------------
-els.codeInput.addEventListener('input', () => {
-  const newText = els.codeInput.value;
-  if (newText === state.text) return;
-  const d = computeDiff(state.text, newText);
-  state.text = newText;
-  sendHostEdit(d.start, d.end, d.newText);
-  refreshForLocalEdit();
-});
-
-els.codeInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Tab') {
-    e.preventDefault();
-    const s = els.codeInput.selectionStart;
-    const epos = els.codeInput.selectionEnd;
-    els.codeInput.setRangeText('    ', s, epos, 'end');
-    els.codeInput.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-});
-
-els.codeInput.addEventListener('contextmenu', onContextMenu);
-els.codeInput.addEventListener('scroll', () => {
-  els.gutterInner.style.transform = 'translateY(' + -els.codePane.scrollTop + 'px)';
-});
-
-els.codePane.addEventListener('scroll', () => {
-  els.gutterInner.style.transform = 'translateY(' + -els.codePane.scrollTop + 'px)';
-});
-
 els.btnVisualizeAll.addEventListener('click', () => visualizeAll());
-
-// 运行 Lua：把当前文本发给扩展端执行，结果回填输出面板
-function showOutput(output, ok) {
-  const panel = els.outputPanel;
-  panel.hidden = false;
-  panel.className = 'output-panel ' + (ok ? 'ok' : 'err');
-  panel.innerHTML = '';
-
-  const head = document.createElement('div');
-  head.className = 'output-head';
-  const title = document.createElement('span');
-  title.className = 'output-title';
-  title.textContent = ok ? '运行完成' : '执行错误';
-  head.appendChild(title);
-  const close = document.createElement('button');
-  close.className = 'output-close';
-  close.textContent = '×';
-  close.title = '关闭输出面板';
-  close.addEventListener('click', () => { panel.hidden = true; });
-  head.appendChild(close);
-  panel.appendChild(head);
-
-  const body = document.createElement('pre');
-  body.className = 'output-body';
-  const MAX_LINES = 200;
-  let text = String(output == null ? '' : output);
-  const lines = text.split('\n');
-  let omitted = 0;
-  if (lines.length > MAX_LINES) {
-    omitted = lines.length - MAX_LINES;
-    lines.splice(0, omitted);
-    text = lines.join('\n');
-  }
-  body.textContent = text || (ok ? '（无输出）' : '（无错误信息）');
-  panel.appendChild(body);
-
-  if (omitted > 0) {
-    const note = document.createElement('div');
-    note.className = 'output-note';
-    note.textContent = '已省略开头的 ' + omitted + ' 行';
-    panel.appendChild(note);
-  }
-}
-
-els.btnRun.addEventListener('click', () => {
-  setStatus('正在运行…', false);
-  els.outputPanel.hidden = true;
-  vscodeApi.postMessage({ type: 'run', text: els.codeInput.value });
-});
-
-document.addEventListener('mousedown', (e) => {
-  if (!els.contextMenu.hidden && !els.contextMenu.contains(e.target)) hideMenu();
-});
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') hideMenu();
-});
-window.addEventListener('resize', () => hideMenu());
-window.addEventListener('blur', () => hideMenu());
 
 window.addEventListener('message', (event) => {
   const msg = event.data;
@@ -423,7 +209,7 @@ window.addEventListener('message', (event) => {
     state.isDirty = !!msg.isDirty;
     state.windows = [];
     state.pendingEdits = 0;
-    els.codeInput.value = state.text;
+    state.clipboard = null;
     refresh();
     return;
   }
@@ -439,11 +225,22 @@ window.addEventListener('message', (event) => {
     }
     if (text !== state.text) {
       state.text = text;
-      syncCodeInput();
       refreshForLocalEdit();
     } else {
       updateToolbar();
     }
+    return;
+  }
+
+  if (msg.type === 'openWindow') {
+    if (Array.isArray(msg.path) && msg.path.length > 0) {
+      openWindow(msg.path, msg.mode);
+    }
+    return;
+  }
+
+  if (msg.type === 'visualizeAll') {
+    visualizeAll();
     return;
   }
 
@@ -456,14 +253,6 @@ window.addEventListener('message', (event) => {
   if (msg.type === 'editFailed') {
     state.pendingEdits = Math.max(0, state.pendingEdits - 1);
     setStatus('编辑同步失败: ' + (msg.message || ''), true);
-  }
-
-  if (msg.type === 'runResult') {
-    const output = typeof msg.output === 'string' ? msg.output : '';
-    const ok = !!msg.ok;
-    if (ok && output.trim() === '') setStatus('运行完成（无输出）', false);
-    else setStatus(ok ? '运行完成' : '执行错误', !ok);
-    showOutput(output, ok);
   }
 });
 

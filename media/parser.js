@@ -384,7 +384,16 @@
     return isLuaNumber(key) ? '[' + key + ']' : '[' + encodeLuaString(key) + ']';
   }
 
-  // 把节点树序列化为规范 Lua 源码（用于结构编辑：添加/删除/复制粘贴）
+  // 生成完整的表项键源码：非标识符字符串键与数字键都必须带方括号，保证语法合法
+  function renderEntryKey(key, keyIsString) {
+    if (keyIsString) {
+      const k = String(key);
+      return isLuaIdentifier(k) ? k : '[' + encodeLuaString(k) + ']';
+    }
+    return isLuaNumber(key) ? '[' + key + ']' : '[' + encodeLuaString(String(key)) + ']';
+  }
+
+  // 把节点树序列化为规范 Lua 源码（仅用于新增/粘贴节点文本，不再重写整表）
   function serializeNode(node, indent) {
     if (!node) return 'nil';
     if (node.type === 'table') {
@@ -394,7 +403,7 @@
       const parts = [];
       for (const c of node.children) {
         let line = childPad;
-        if (c.keyStart !== undefined) line += renderKeyText(c.key, c.keyIsString) + ' = ';
+        if (c.keyStart !== undefined) line += renderEntryKey(c.key, c.keyIsString) + ' = ';
         line += serializeNode(c, childPad);
         parts.push(line);
       }
@@ -406,6 +415,14 @@
     if (node.type === 'nil') return 'nil';
     if (node.type === 'reference') return node.raw != null && node.raw !== '' ? node.raw : String(node.value);
     return 'nil';
+  }
+
+  // 序列化单个表项（仅用于新增节点）：带显式键则输出「键 = 值」，否则输出裸值
+  function serializeEntry(child, indent) {
+    if (child.keyStart !== undefined) {
+      return renderEntryKey(child.key, child.keyIsString) + ' = ' + serializeNode(child, indent);
+    }
+    return serializeNode(child, indent);
   }
 
   function cloneNode(node) {
@@ -431,6 +448,27 @@
     const exists = (s) => (parent && parent.children || []).some((c) => c.keyIsString && c.key === s);
     while (exists(key)) key = 'newKey' + idx++;
     return { key, keyIsString: true };
+  }
+
+  // 依据父表已有的键，为粘贴的节点生成不冲突的键
+  function uniqueKey(parent, baseKey, keyIsString) {
+    const children = (parent && parent.children) || [];
+    const exists = (k, s) => children.some((c) => !!c.keyIsString === !!s && c.key === k);
+    if (keyIsString) {
+      if (!exists(baseKey, true)) return { key: baseKey, keyIsString: true };
+      let i = 2;
+      let key = baseKey + i;
+      while (exists(key, true)) key = baseKey + (i++);
+      return { key, keyIsString: true };
+    }
+    let maxNum = 0;
+    for (const c of children) {
+      if (!c.keyIsString) {
+        const n = Number(c.key);
+        if (!isNaN(n) && n > maxNum) maxNum = n;
+      }
+    }
+    return { key: String(maxNum + 1), keyIsString: false };
   }
 
   // 收集表中所有带显式键的标量节点（用于列头全文档重命名）
@@ -549,6 +587,7 @@
       let keyIsString = false;
       let keyStart;
       let keyEnd;
+      let entryStartPos;
       let valueIdx = idx;
 
       if (isSym(code[idx], '[')) {
@@ -556,6 +595,7 @@
         if (rb === undefined || rb >= closeIdx) break;
         const keyS = idx + 1;
         const keyE = rb;
+        entryStartPos = code[idx].start;
         if (keyE > keyS) {
           const keyNode = classifyExpression(ctx, keyS, keyE);
           if (keyNode && keyNode.type === 'string') {
@@ -586,6 +626,7 @@
         keyIsString = true;
         keyStart = code[idx].start;
         keyEnd = code[idx].end;
+        entryStartPos = code[idx].start;
         valueIdx = idx + 2;
       } else {
         positional++;
@@ -614,11 +655,32 @@
             child.keyStart = keyStart;
             child.keyEnd = keyEnd;
           }
+          // 轻量 CST：记录整项跨度（含键的方括号 ~ 值终点）与分隔符位置，
+          // 供结构编辑做最小文本插入/删除，不触碰其余原文
+          const valStart = child.type === 'table' ? child.rangeStart : child.valueStart;
+          const valEnd = child.type === 'table' ? child.rangeEnd : child.valueEnd;
+          child.entryStart = entryStartPos !== undefined ? entryStartPos : valStart;
+          child.entryEnd = valEnd;
           node.children.push(child);
+          // 记录紧随其后的分隔符（逗号/分号）位置：k 停在值结束后的分隔符处
+          if (k < closeIdx && (isSym(code[k], ',') || isSym(code[k], ';'))) {
+            child.sepStart = code[k].start;
+            child.sepEnd = code[k].end;
+          }
         }
       }
       idx = k;
       if (idx < closeIdx && (isSym(code[idx], ',') || isSym(code[idx], ';'))) idx++;
+    }
+
+    // 记录表的排版风格：是否多行、以及子项的缩进
+    node.multiline = /\r?\n/.test(node.raw);
+    node.indent = '    ';
+    if (node.children.length > 0) {
+      const first = node.children[0];
+      const seg = text.slice(node.rangeStart + 1, first.entryStart);
+      const m = /(?:^|\n)([ \t]*)$/.exec(seg);
+      if (m) node.indent = m[1];
     }
 
     return node;
@@ -853,9 +915,9 @@
 
   function findNodeByKeys(root, keys) {
     let cur = root;
-    for (const key of keys) {
+    for (const f of keys) {
       if (!cur || cur.type !== 'table') return null;
-      const child = cur.children.find((c) => c.key === key);
+      const child = cur.children.find((c) => c.key === f.key && !!c.keyIsString === !!f.isString);
       if (!child) return null;
       cur = child;
     }
@@ -922,13 +984,42 @@
     return false;
   }
 
+  // 提取 [ ... ] 索引表达式的键（与 buildTable 的键解析保持一致，便于匹配 child.key）
+  function bracketKey(ctx, open, rb) {
+    const { code, text } = ctx;
+    if (rb - open <= 1) return null;
+    const keyNode = classifyExpression(ctx, open + 1, rb);
+    if (keyNode && keyNode.type === 'string') return { key: keyNode.value, isString: true };
+    if (keyNode && keyNode.type === 'number') return { key: keyNode.value, isString: false };
+    return { key: text.slice(code[open + 1].start, code[rb - 1].end).trim(), isString: false };
+  }
+
+  // 从被点击的 name token 向左回退，重建 a.b.c / a[1]["k"].x 访问链
   function accessChain(ctx, idx) {
     const { code } = ctx;
-    const fields = [];
+    const fields = []; // [{ key, isString }]
     let cur = idx;
-    while (cur >= 2 && isSym(code[cur - 1], '.') && code[cur - 2].type === 'name') {
-      fields.unshift(code[cur].value);
-      cur -= 2;
+    while (cur >= 0) {
+      const t = code[cur];
+      if (isSym(t, ']')) {
+        const open = ctx.match.get(cur);
+        if (open !== undefined && isSym(code[open], '[') && open >= 1) {
+          const info = bracketKey(ctx, open, cur);
+          if (info) fields.unshift(info);
+          cur = open - 1;
+          continue;
+        }
+        break;
+      }
+      if (cur >= 2 && isSym(code[cur - 1], '.')) {
+        if (t.type === 'name') {
+          fields.unshift({ key: t.value, isString: true });
+          cur -= 2;
+          continue;
+        }
+        break;
+      }
+      break;
     }
     return { rootIdx: cur, fields };
   }
@@ -1046,7 +1137,11 @@
     if (chain.fields.length > 0) {
       const rootName = code[chain.rootIdx].value;
       const decl = findDecl(ctx, rootName);
-      const label = rootName + '.' + chain.fields.join('.');
+      const label = rootName + chain.fields.map((f) => {
+        const k = String(f.key);
+        if (f.isString && isLuaIdentifier(k)) return '.' + k;
+        return '[' + (f.isString ? encodeLuaString(k) : k) + ']';
+      }).join('');
       if (decl && decl.node) {
         const target = findNodeByKeys(decl.node, chain.fields);
         if (target && target.keyStart !== undefined) {
@@ -1164,8 +1259,10 @@
     encodeLuaString,
     renderKeyText,
     serializeNode,
+    serializeEntry,
     cloneNode,
     addChildKey,
+    uniqueKey,
     collectScalarKeyNodes,
     isLuaIdentifier,
     isLuaNumber,

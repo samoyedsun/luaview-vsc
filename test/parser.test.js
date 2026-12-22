@@ -198,6 +198,47 @@ const scalarKeyNodes = P.collectScalarKeyNodes(cfg.node);
 assert.deepStrictEqual(scalarKeyNodes.map((n) => n.key).sort(),
   ['9', 'a', 'b', 'count', 'enabled', 'name', 'ref', 'str key', 'x', 'y']);
 
+// 8) 轻量 CST：表项跨度 / 分隔符 / 排版风格 / 最小插入删除
+assert.strictEqual(cfg.node.multiline, true);
+assert.strictEqual(cfg.node.indent, '    ');
+assert.strictEqual(nested.multiline, false);
+const cfgChildren = cfg.node.children;
+for (const c of cfgChildren) {
+  assert.strictEqual(typeof c.entryStart, 'number', 'entryStart ' + c.key);
+  assert.strictEqual(typeof c.entryEnd, 'number', 'entryEnd ' + c.key);
+  assert(c.entryStart < c.entryEnd, 'entry range ' + c.key);
+}
+// 每项都记录了紧随其后的分隔符位置（示例表采用尾随逗号排版）
+assert.deepStrictEqual(
+  cfgChildren.map((c) => (c.sepStart !== undefined ? SAMPLE.slice(c.sepStart, c.sepEnd) : null)),
+  [',', ',', ',', ',', ',', ',', ',', ',', ',']
+);
+// 方括号键的整项跨度必须包含方括号
+const strKeyNode = cfgChildren.find((c) => c.key === 'str key');
+assert.strictEqual(SAMPLE.slice(strKeyNode.entryStart, strKeyNode.entryEnd), '[ "str key" ] = "v"');
+// 最小删除模拟：删掉 name 项所在行，其余原文（含注释与排版）保持不变
+const cfgNameNode = cfgChildren[0];
+const nameLineStart = SAMPLE.lastIndexOf('\n', cfgNameNode.entryStart - 1) + 1;
+const deleted = SAMPLE.slice(0, nameLineStart) + SAMPLE.slice(cfgNameNode.sepEnd + 1);
+assert(deleted.startsWith('-- 配置示例（中文注释）\nlocal BASE = "/data"\n\nlocal Config = {\n'));
+assert(deleted.includes('    count = 10,\n'));
+assert(!deleted.includes('name = "测试配置"'));
+// 新增/粘贴表项序列化：非标识符字符串键与数字键必须带方括号
+assert.strictEqual(P.serializeEntry({ key: 'str key', keyIsString: true, keyStart: 0, type: 'string', value: 'x' }), '["str key"] = "x"');
+assert.strictEqual(P.serializeEntry({ key: '9', keyIsString: false, keyStart: 0, type: 'number', raw: '99', value: '99' }), '[9] = 99');
+assert.strictEqual(P.serializeEntry({ key: '1', keyIsString: false, type: 'string', value: 'a' }), '"a"');
+// 粘贴重名键时自动生成不冲突的键
+assert.deepStrictEqual(P.uniqueKey(cfg.node, 'name', true), { key: 'name2', keyIsString: true });
+assert.deepStrictEqual(P.uniqueKey(cfg.node, 'fresh', true), { key: 'fresh', keyIsString: true });
+assert.deepStrictEqual(P.uniqueKey(cfg.node, '9', false), { key: '10', keyIsString: false });
+// 多行嵌套表按父级缩进对齐
+assert.strictEqual(
+  P.serializeEntry({ key: 'sub', keyIsString: true, keyStart: 0, type: 'table', children: [
+    { key: 'a', keyIsString: true, keyStart: 0, type: 'number', raw: '1', value: '1' },
+  ] }, '    '),
+  'sub = {\n        a = 1\n    }'
+);
+
 console.log('parser tests passed: ' + [
   'decls=' + decls.length,
   'cols=' + cols.length,
