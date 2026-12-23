@@ -538,14 +538,9 @@ table.grid tr.grid-empty > td {
   cursor: pointer;
 }
 
-.node-btn:hover:not(:disabled) {
+.node-btn:hover {
   color: #e6eefb;
   border-color: var(--accent);
-}
-
-.node-btn:disabled {
-  opacity: 0.4;
-  cursor: default;
 }
 
 .node-btn.danger {
@@ -724,11 +719,6 @@ table.grid td.cell {
   border-color: var(--accent);
 }
 
-.vf-input[readonly] {
-  color: var(--muted);
-  border-color: var(--border);
-}
-
 .vf-hint {
   color: var(--muted);
   font-size: 12px;
@@ -743,38 +733,171 @@ table.grid td.cell {
   cursor: pointer;
 }
 
-/* 代码模式：面板内只提供入口，代码本身在原生编辑器的只读虚拟文档中查看 */
+/* 代码模式：面板内嵌可编辑 Monaco，改动直接写回源码 */
 .code-mode {
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  background: #11151d;
+}
+
+.code-bar {
+  flex: 0 0 auto;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 14px;
-  height: 100%;
-  padding: 24px;
-  text-align: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: #151b26;
+  border-bottom: 1px solid var(--border);
 }
 
 .code-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.7;
-  max-width: 460px;
 }
 
-.code-open-btn {
-  padding: 6px 16px;
-  background: #202838;
-  border: 1px solid var(--border-strong);
+.code-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.monaco-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.monaco-host .monaco-editor {
+  height: 100%;
+}
+
+.code-fallback-hint {
+  margin: auto;
+  max-width: 460px;
+  padding: 24px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+  text-align: center;
+}
+
+/* ------------------------------- 函数体检 ------------------------------- */
+.lint-mode {
+  height: 100%;
+  overflow: auto;
+  padding: 16px 18px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.lint-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lint-signature {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: #b7c8ff;
+}
+
+.lint-meta {
+  font-size: 12px;
+  color: var(--gold);
+}
+
+.lint-meta.ok {
+  color: #6fcf97;
+}
+
+.lint-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lint-group-title {
+  font-size: 12px;
+  color: var(--muted);
+  letter-spacing: 0.4px;
+}
+
+.lint-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
   border-radius: 4px;
   color: var(--text);
   font-size: 12px;
+  font-family: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
-.code-open-btn:hover {
-  background: #2a3549;
+.lint-item:hover {
   border-color: var(--accent);
+  background: #222c3c;
+}
+
+.lint-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+}
+
+.lint-item.warn .lint-badge {
+  color: #ffd08a;
+  background: rgba(255, 184, 77, 0.14);
+  border: 1px solid rgba(255, 184, 77, 0.4);
+}
+
+.lint-item.info .lint-badge {
+  color: #9bc8ff;
+  background: rgba(90, 167, 255, 0.12);
+  border: 1px solid rgba(90, 167, 255, 0.35);
+}
+
+.lint-text {
+  flex: 1 1 auto;
+  line-height: 1.5;
+}
+
+.lint-line {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lint-empty {
+  padding-left: 2px;
+  font-size: 12px;
+  color: #5f6d84;
+}
+
+.lint-foot {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
 }
 
 /* ------------------------------- 状态提示 ------------------------------- */

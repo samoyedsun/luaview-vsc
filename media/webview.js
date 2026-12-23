@@ -12,7 +12,6 @@ const state = {
   rootPath: [],
   views: [],
   pinned: false,
-  seq: 0,
   pendingEdits: 0,
   clipboard: null,
 };
@@ -31,12 +30,6 @@ const els = {
 // ---------------------------------------------------------------------------
 // 源码同步与面板刷新
 // ---------------------------------------------------------------------------
-function refresh() {
-  ctx = LuaParser.parseLua(state.text);
-  renderPanel();
-  updateToolbar();
-}
-
 function updateToolbar() {
   els.fileName.textContent = state.fileName || '';
   els.fileName.title = state.fileName || '';
@@ -56,7 +49,8 @@ function updatePinButton() {
     : '固定当前页签；固定后打开其他声明会新建页签';
 }
 
-function refreshForLocalEdit() {
+// 文本变化后重新解析并整块重绘（init、外部更新、本地编辑共用）
+function refreshFromText() {
   ctx = LuaParser.parseLua(state.text);
   renderPanel();
   updateToolbar();
@@ -68,7 +62,7 @@ function postEdit(start, end, newText, statusMsg) {
   state.pendingEdits++;
   state.isDirty = true;
   vscodeApi.postMessage({ type: 'edit', start: start, end: end, newText: newText });
-  refreshForLocalEdit();
+  refreshFromText();
   if (statusMsg) setStatus(statusMsg, false);
 }
 
@@ -113,7 +107,7 @@ window.addEventListener('message', (event) => {
     state.pinned = !!msg.pinned;
     state.pendingEdits = 0;
     state.clipboard = null;
-    refresh();
+    refreshFromText();
     return;
   }
 
@@ -134,7 +128,7 @@ window.addEventListener('message', (event) => {
     }
     if (text !== state.text) {
       state.text = text;
-      refreshForLocalEdit();
+      refreshFromText();
     } else {
       updateToolbar();
     }

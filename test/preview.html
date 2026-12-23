@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Lua View Preview</title>
+<link rel="stylesheet" href="../media/vendor/monaco.css">
 <link rel="stylesheet" href="../media/webview.css">
 </head>
 <body>
@@ -94,12 +95,12 @@ end
           }, 0);
         }
       },
-      getState() { return {}; },
-      setState() {},
     };
   };
 </script>
+<script src="../media/vendor/monaco.js"></script>
 <script src="../media/parser.js"></script>
+<script src="../media/lint.js"></script>
 <script src="../media/panel.js"></script>
 <script src="../media/webview.js"></script>
 <script>
@@ -115,6 +116,12 @@ end
     const $ = (sel, root) => (root || document).querySelector(sel);
     const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
     const optValues = (select) => Array.from(select.options).map((o) => o.value).join(',');
+    const monacoOf = (root) => {
+      const host = (root || document).querySelector('.view-body .monaco-host');
+      if (!host || !window.LuaMonaco) return null;
+      return window.LuaMonaco.monaco.editor.getEditors()
+        .find((editor) => editor.getContainerDomNode() === host) || null;
+    };
 
     const initSingle = (path, opts) => postHost(Object.assign({
       type: 'init', kind: 'single', path, text: window.__docText,
@@ -238,7 +245,6 @@ end
         check($$('.view-body tr.grid-filter-row th').length === 14, '筛选行覆盖行号 + 节点 + 12 列');
         const filterInputs = () => $$('.view-body .col-filter');
         check(filterInputs().length === 13, '节点列与每个数据列都有筛选输入框');
-        check(!$('.view-body .grid-search') && !$('.view-body .grid-type-filter'), '全局搜索与类型筛选已移除');
         check(filterStatus.textContent === '共 4 行', '未筛选时状态显示当前可见行数');
 
         const nodeFilter = () => filterInputs()[0];
@@ -322,15 +328,42 @@ end
         check($('.value-panel .vf-name').textContent === 'Config', '值模式显示变量路径');
         modeSel.value = 'code';
         modeSel.dispatchEvent(new Event('change', { bubbles: true }));
-        check(!!$('.view-body .code-open-btn'), '代码模式显示「在编辑器中打开代码」按钮');
-        const openMsg = window.__posted[window.__posted.length - 1];
-        check(openMsg.type === 'openCode' && openMsg.path.join('.') === 'Config',
-          '切换到代码模式请求宿主打开原生编辑器');
+        await sleep(50);
+        check(!!$('.view-body .monaco-host .monaco-editor'), '代码模式在面板内嵌 Monaco 编辑器');
+        const codeView = monacoOf();
+        check(!!codeView && codeView.getValue().indexOf('local Config = {') === 0,
+          '内嵌编辑器以 Lua 语法展示声明源码');
+        check(!!codeView && codeView.getModel().getLanguageId() === 'lua',
+          '内嵌编辑器使用 Lua 语言模式');
+        check(!!codeView && codeView.getDomNode().querySelectorAll('.view-line span').length >= 3,
+          '内嵌编辑器按 Lua 语法着色');
+        check(!$('.view-body .code-fallback-hint'), '内嵌编辑器资源可用，不显示降级提示');
+        check(!$('.view-body .code-open-btn'), '代码模式不再提供原生编辑器入口');
+        check(window.__posted.filter((m) => m.type === 'openCode').length === 0,
+          '切换代码模式不再发送 openCode 消息');
+        // 内嵌编辑：在片段开头插入注释，应只替换对应偏移并立即写回源码
+        const editCountBefore = window.__posted.filter((m) => m.type === 'edit').length;
+        codeView.executeEdits('selftest', [{
+          range: new window.LuaMonaco.monaco.Range(1, 1, 1, 1),
+          text: '-- 内嵌编辑\n',
+        }]);
+        const editMsg = window.__posted[window.__posted.length - 1];
+        check(window.__posted.filter((m) => m.type === 'edit').length === editCountBefore + 1,
+          '内嵌编辑器改动发送一次 edit 消息');
+        check(editMsg.type === 'edit' && editMsg.newText === '-- 内嵌编辑\n',
+          '内嵌编辑器改动按最小差异写回');
+        check(state.text.indexOf('-- 内嵌编辑\nlocal Config = {') >= 0, '本地源码同步内嵌编辑结果');
+        const commentTokens = window.LuaMonaco.monaco.editor
+          .tokenize('-- 内嵌编辑', 'lua')[0] || [];
+        check(commentTokens.some((token) => token.type.indexOf('comment') >= 0),
+          'Lua 注释被识别为 comment token 并使用 Monaco 暗色主题着色');
+        check(monacoOf() === codeView, '写回后编辑器保持挂载不被重建');
         check($('#modeSelect').value === 'code', '模式选择器同步为 code');
         modeSel.value = 'table';
         modeSel.dispatchEvent(new Event('change', { bubbles: true }));
         tbody = $('.view-body tbody');
         check(!!tbody && tbody.children.length === 5, '切回表格模式恢复网格');
+        check(!$('.view-body .monaco-editor') && !monacoOf(), '离开代码模式销毁内嵌编辑器');
 
         // 8. init 切换嵌套路径 + 代码模式请求原生编辑器
         initSingle(['Config', 'nested']);
@@ -341,10 +374,13 @@ end
         check($('.view-body .tree-key.root').textContent === 'nested', '嵌套表根节点为 nested');
         $('#modeSelect').value = 'code';
         $('#modeSelect').dispatchEvent(new Event('change', { bubbles: true }));
-        const nestedOpen = window.__posted[window.__posted.length - 1];
-        check(nestedOpen.type === 'openCode' && nestedOpen.path.join('.') === 'Config.nested',
-          '嵌套字段代码模式请求打开原生编辑器');
-        check(!!$('.view-body .code-open-btn'), '嵌套字段代码模式渲染打开按钮');
+        await sleep(50);
+        check(!!$('.view-body .monaco-host .monaco-editor'), '嵌套字段代码模式内嵌 Monaco');
+        const nestedView = monacoOf();
+        check(!!nestedView && nestedView.getValue() === '{ a = 1, b = "x" }',
+          '内嵌编辑器展示嵌套字段源码片段');
+        check(window.__posted.filter((m) => m.type === 'openCode').length === 0,
+          '嵌套字段切换代码模式不发送 openCode');
         // 等价于旧版代码模式编辑：nested 改为 { a = 2, b = "x" }，供后续排版断言使用
         window.__docText = window.__docText.replace('nested = { a = 1, b = "x" }', 'nested = { a = 2, b = "x" }');
         postHost({ type: 'update', text: window.__docText, isDirty: false });
@@ -378,14 +414,29 @@ end
         check(state.text.indexOf('local Single = ""') >= 0, '值模式类型转换为 string');
         await sleep(60);
 
-        // 11. 函数声明：默认代码模式
+        // 11. 函数声明：默认体检模式
         initSingle(['Util.Helper']);
         await sleep(20);
         check($('#panelPath').textContent === 'Util.Helper', '函数声明路径显示 Util.Helper');
-        check($('#modeSelect').value === 'code', '函数声明默认代码模式');
-        check(optValues($('#modeSelect')) === 'code', '函数声明仅提供代码模式');
-        const fnArea = $('.view-body .code-open-btn');
-        check(!!fnArea, '函数代码模式显示「在编辑器中打开代码」按钮');
+        check($('#modeSelect').value === 'lint', '函数声明默认体检模式');
+        check(optValues($('#modeSelect')) === 'lint,code', '函数声明提供 体检/代码 两种模式');
+        check(!!$('.view-body .lint-mode .lint-signature') &&
+          $('.view-body .lint-signature').textContent.indexOf('Util.Helper') >= 0, '体检模式显示函数签名');
+        check($('.view-body .lint-meta').textContent === '未发现明显问题', '干净函数体检通过');
+        $('#modeSelect').value = 'code';
+        $('#modeSelect').dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(50);
+        check(!!$('.view-body .monaco-host .monaco-editor'), '函数代码模式内嵌 Monaco');
+        const fnView = monacoOf();
+        check(!!fnView && fnView.getValue().indexOf('Util.Helper') >= 0,
+          '内嵌编辑器展示函数声明源码');
+        fnView.executeEdits('selftest', [{
+          range: new window.LuaMonaco.monaco.Range(1, 1, 1, 1),
+          text: '-- 函数注释\n',
+        }]);
+        const fnEditMsg = window.__posted[window.__posted.length - 1];
+        check(fnEditMsg.type === 'edit' && fnEditMsg.newText === '-- 函数注释\n',
+          '函数代码视图支持内嵌编辑写回');
 
         // 12. 概览面板：全部顶层声明
         initOverview();
@@ -409,7 +460,9 @@ end
         check(!!cfgSection && optValues(cfgSection.querySelector('.view-mode')) === 'table,value,code',
           '概览 Config section 提供三种模式');
         const fnSection = sectionByKey(['Util.Helper']);
-        check(!!fnSection && !!fnSection.querySelector('.code-mode'), '概览函数 section 渲染代码模式');
+        check(!!fnSection && !!fnSection.querySelector('.lint-mode'), '概览函数 section 默认体检模式');
+        check(!!fnSection && optValues(fnSection.querySelector('.view-mode')) === 'lint,code',
+          '概览函数 section 提供 体检/代码 两种模式');
         check(!!fnSection && fnSection.querySelector('.view-kind').textContent.indexOf('function') >= 0,
           '概览函数 section 显示类型说明');
 
@@ -553,8 +606,36 @@ end
         check(state.text === window.__docText && $('#emptyHint').hidden === true, '重新 init 恢复文档内容');
         check($$('.view-body tbody tr').length === 5, '恢复后重新渲染 Config 网格');
 
-        // 20. 旧浮窗接口已移除
-        check(typeof window.renderFloats === 'undefined' && typeof window.openWindow === 'undefined', '已移除旧浮窗接口');
+        // 20. 函数体检：规则命中与条目跳转
+        window.__docText += [
+          '',
+          'function Bad(a, b, c, d, e)',
+          '    local unused = 1',
+          '    for i = 1, 10 do',
+          '        total = total .. "x"',
+          '        local n = math.floor(i)',
+          '    end',
+          'end',
+          '',
+        ].join('\n');
+        postHost({ type: 'update', text: window.__docText, isDirty: false });
+        await sleep(20);
+        initSingle(['Bad']);
+        await sleep(30);
+        const lintEl = $('.view-body .lint-mode');
+        const lintText = lintEl ? lintEl.textContent : '';
+        check(!!lintEl && lintText.indexOf('参数共 5 个') >= 0, '体检检测参数过多');
+        check(lintText.indexOf('字符串拼接') >= 0, '体检检测循环内字符串拼接');
+        check(lintText.indexOf('math.floor') >= 0, '体检检测循环内全局库查找');
+        check(lintText.indexOf('total') >= 0 && lintText.indexOf('全局环境') >= 0, '体检检测隐式全局赋值');
+        check(lintText.indexOf('unused') >= 0 && lintText.indexOf('局部变量') >= 0, '体检检测未使用局部变量');
+        check($$('.view-body .lint-item').length >= 6, '体检条目按建议数量渲染');
+        const lintItem = $('.view-body .lint-item');
+        check(!!lintItem && lintItem.classList.contains('warn') === false, '首条为提示级别条目');
+        lintItem.click();
+        const revealMsg = window.__posted[window.__posted.length - 1];
+        check(revealMsg.type === 'reveal' && typeof revealMsg.start === 'number' && revealMsg.end >= revealMsg.start,
+          '点击体检条目发送 reveal 消息');
       } catch (e) {
         failed++;
         results.push('FAIL exception: ' + (e && e.stack ? e.stack : e));

@@ -740,8 +740,6 @@
         nameEnd,
         declStart,
         declEnd,
-        exprStart: -1,
-        exprEnd: -1,
         node: null,
         params,
       },
@@ -830,8 +828,6 @@
         nameEnd: target.nameEnd,
         declStart,
         declEnd,
-        exprStart: range ? code[range[0]].start : -1,
-        exprEnd: range ? code[range[1] - 1].end : -1,
         node,
       });
     }
@@ -918,19 +914,17 @@
     if (!decl) return null;
     if (path.length === 1) {
       // 函数等无表达式节点的声明也返回（仅支持代码模式）
-      return { decl, node: decl.node || null, parent: null, keyNode: decl.node || null };
+      return { decl, node: decl.node || null };
     }
     if (!decl.node) return null;
     let cur = decl.node;
-    let parent = null;
     for (let i = 1; i < path.length; i++) {
       if (cur.type !== 'table') return null;
       const child = cur.children.find((c) => c.key === path[i]);
       if (!child) return null;
-      parent = cur;
       cur = child;
     }
-    return { decl, node: cur, parent, keyNode: cur };
+    return { decl, node: cur };
   }
 
   // ---------------------------------------------------------------------------

@@ -2,14 +2,20 @@
 
 // 编辑器面板可视化：单声明面板 / 全部声明概览面板（依赖 webview.js 中的全局 state、ctx、els、postEdit）
 
-const MODE_LABELS = { table: '表格', value: '值', code: '代码' };
+const MODE_LABELS = { table: '表格', value: '值', code: '代码', lint: '体检' };
 
-function nodeModes(node) {
+function isFuncDecl(decl) {
+  return !!decl && decl.kind === 'func';
+}
+
+function nodeModes(node, decl) {
+  if (isFuncDecl(decl)) return ['lint', 'code'];
   if (!node) return ['code'];
   return node.type === 'table' ? ['table', 'value', 'code'] : ['value', 'code'];
 }
 
-function defaultMode(node) {
+function defaultMode(node, decl) {
+  if (isFuncDecl(decl)) return 'lint';
   if (!node) return 'code';
   return node.type === 'table' ? 'table' : 'value';
 }
@@ -18,15 +24,14 @@ function createView(path, mode) {
   const resolved = LuaParser.resolveFieldPath(ctx, path);
   const node = resolved ? resolved.node : null;
   const view = {
-    id: ++state.seq,
     path: path.slice(),
     pathKey: LuaParser.pathKey(path),
     mode: mode || null,
     collapsed: new Set(),
     filter: { node: '', columns: {} },
   };
-  const modes = nodeModes(node);
-  if (!view.mode || modes.indexOf(view.mode) < 0) view.mode = defaultMode(node);
+  const modes = nodeModes(node, resolved ? resolved.decl : null);
+  if (!view.mode || modes.indexOf(view.mode) < 0) view.mode = defaultMode(node, resolved ? resolved.decl : null);
   return view;
 }
 
@@ -51,8 +56,8 @@ function syncViews() {
         view.path = path;
         const resolved = LuaParser.resolveFieldPath(ctx, path);
         if (resolved) {
-          const modes = nodeModes(resolved.node);
-          if (modes.indexOf(view.mode) < 0) view.mode = defaultMode(resolved.node);
+          const modes = nodeModes(resolved.node, resolved.decl);
+          if (modes.indexOf(view.mode) < 0) view.mode = defaultMode(resolved.node, resolved.decl);
         }
       } else {
         view = createView(path);
@@ -70,8 +75,8 @@ function syncViews() {
   } else {
     const resolved = LuaParser.resolveFieldPath(ctx, path);
     if (resolved) {
-      const modes = nodeModes(resolved.node);
-      if (modes.indexOf(view.mode) < 0) view.mode = defaultMode(resolved.node);
+      const modes = nodeModes(resolved.node, resolved.decl);
+      if (modes.indexOf(view.mode) < 0) view.mode = defaultMode(resolved.node, resolved.decl);
     }
   }
   state.views = [view];
@@ -108,7 +113,7 @@ function buildModeSelect(view, info, cls) {
   const select = document.createElement('select');
   select.className = cls;
   select.title = '视图模式';
-  const modes = info ? nodeModes(info.node) : [view.mode];
+  const modes = info ? nodeModes(info.node, info.decl) : [view.mode];
   for (const m of modes) {
     const opt = document.createElement('option');
     opt.value = m;
@@ -119,7 +124,6 @@ function buildModeSelect(view, info, cls) {
   select.addEventListener('change', () => {
     view.mode = select.value;
     renderPanel();
-    if (view.mode === 'code') openCodeInEditor(view);
   });
   return select;
 }
@@ -132,14 +136,16 @@ function buildViewBody(view, info) {
     body.appendChild(buildMissing(view));
     return body;
   }
-  if (view.mode === 'table' && info.node && info.node.type === 'table') {
+  if (view.mode === 'lint' && isFuncDecl(info.decl)) {
+    body.appendChild(buildLintMode(view, info));
+  } else if (view.mode === 'table' && info.node && info.node.type === 'table') {
     body.classList.add('table-mode');
     body.appendChild(buildGridMode(view, info));
     renderGridRows(view);
   } else if (view.mode === 'value') {
     body.appendChild(buildValueMode(view, info));
   } else {
-    body.appendChild(buildCodeMode(view, info));
+    body.appendChild(buildCodeMode(info));
   }
   return body;
 }
@@ -163,7 +169,9 @@ function buildOverviewSection(view) {
   if (!info) {
     kind.textContent = '已失效';
   } else if (info.decl.kind === 'func') {
-    kind.textContent = 'function · ' + info.decl.params.length + ' 个参数';
+    const count = LuaLint.analyzeFunction(ctx, info.decl).length;
+    kind.textContent = 'function · ' + info.decl.params.length + ' 个参数' +
+      (count ? ' · 建议 ' + count : ' · 体检通过');
   } else if (!info.node) {
     kind.textContent = '表达式';
   } else if (info.node.type === 'table') {
@@ -188,6 +196,7 @@ function renderPanel() {
   if (!root) return;
   const overview = state.panelKind === 'overview';
   root.className = overview ? 'panel-overview' : 'panel-single';
+  disposeMountedEditors();
   root.innerHTML = '';
   for (const view of state.views) {
     if (overview) {
@@ -217,7 +226,7 @@ function updateModeSelect() {
   }
   const view = state.views[0];
   const info = windowInfo(view);
-  const modes = info ? nodeModes(info.node) : [view.mode];
+  const modes = info ? nodeModes(info.node, info.decl) : [view.mode];
   select.hidden = false;
   select.innerHTML = '';
   for (const m of modes) {
@@ -230,7 +239,6 @@ function updateModeSelect() {
   select.onchange = () => {
     view.mode = select.value;
     renderPanel();
-    if (view.mode === 'code') openCodeInEditor(view);
   };
 }
 
@@ -257,7 +265,7 @@ function applyEdits(edits, statusMsg) {
     state.isDirty = true;
     vscodeApi.postMessage({ type: 'edit', start: e.start, end: e.end, newText: e.newText });
   }
-  refreshForLocalEdit();
+  refreshFromText();
   if (statusMsg) setStatus(statusMsg, false);
 }
 
@@ -639,11 +647,10 @@ function buildGridMode(view, info) {
   const filterRow = document.createElement('tr');
   filterRow.className = 'grid-filter-row';
   const fNum = document.createElement('th');
-  fNum.className = 'col-num filter-cell';
+  fNum.className = 'col-num';
   filterRow.appendChild(fNum);
 
   const fNode = document.createElement('th');
-  fNode.className = 'filter-cell';
   const nodeFilter = document.createElement('input');
   nodeFilter.className = 'col-filter col-filter-node';
   nodeFilter.type = 'text';
@@ -658,7 +665,6 @@ function buildGridMode(view, info) {
   for (const col of columns) {
     const id = columnFilterId(col);
     const thF = document.createElement('th');
-    thF.className = 'filter-cell';
     const input = document.createElement('input');
     input.className = 'col-filter';
     input.type = 'text';
@@ -989,6 +995,81 @@ function commitScalar(node, input, type) {
   postEdit(node.valueStart, node.valueEnd, newRaw, '已写回：' + node.raw + ' → ' + newRaw);
 }
 
+// ------------------------------- 体检模式 -------------------------------
+// 函数静态体检：只做启发式提示，条目点击后回到源码对应位置
+function buildLintItem(finding) {
+  const item = document.createElement('button');
+  item.type = 'button';
+  item.className = 'lint-item ' + finding.severity;
+  item.title = '规则 ' + finding.id + ' · 第 ' + finding.line + ' 行 · 点击跳转到源码';
+  const badge = document.createElement('span');
+  badge.className = 'lint-badge';
+  badge.textContent = finding.severity === 'warn' ? '警告' : '提示';
+  const text = document.createElement('span');
+  text.className = 'lint-text';
+  text.textContent = finding.message;
+  const line = document.createElement('span');
+  line.className = 'lint-line';
+  line.textContent = 'L' + finding.line;
+  item.appendChild(badge);
+  item.appendChild(text);
+  item.appendChild(line);
+  item.addEventListener('click', () => {
+    vscodeApi.postMessage({ type: 'reveal', start: finding.start, end: finding.end });
+  });
+  return item;
+}
+
+function buildLintMode(view, info) {
+  const wrap = document.createElement('div');
+  wrap.className = 'lint-mode';
+  const findings = LuaLint.analyzeFunction(ctx, info.decl);
+
+  const head = document.createElement('div');
+  head.className = 'lint-head';
+  const signature = document.createElement('div');
+  signature.className = 'lint-signature';
+  const paramNames = (info.decl.params || []).map((p) => p.name).join(', ');
+  signature.textContent = 'ƒ ' + info.decl.name + '(' + paramNames + ')';
+  const meta = document.createElement('div');
+  meta.className = 'lint-meta' + (findings.length ? '' : ' ok');
+  meta.textContent = findings.length ? findings.length + ' 条建议' : '未发现明显问题';
+  head.appendChild(signature);
+  head.appendChild(meta);
+  wrap.appendChild(head);
+
+  const groups = [
+    { key: 'performance', title: '性能提示' },
+    { key: 'style', title: '规范提示' },
+  ];
+  for (const group of groups) {
+    const items = findings.filter((f) => f.category === group.key);
+    const section = document.createElement('div');
+    section.className = 'lint-group';
+    const title = document.createElement('div');
+    title.className = 'lint-group-title';
+    title.textContent = group.title + ' · ' + items.length;
+    section.appendChild(title);
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'lint-empty';
+      empty.textContent = '未发现';
+      section.appendChild(empty);
+    } else {
+      for (const finding of items) section.appendChild(buildLintItem(finding));
+    }
+    wrap.appendChild(section);
+  }
+
+  const foot = document.createElement('div');
+  foot.className = 'lint-foot';
+  foot.textContent = '静态启发式检查，共 ' + LuaLint.RULES.length +
+    ' 项规则：' + LuaLint.RULES.map((r) => r.name).join('、') +
+    '。仅供参考，点击条目可跳转到源码位置。';
+  wrap.appendChild(foot);
+  return wrap;
+}
+
 // ------------------------------- 值模式 -------------------------------
 function buildValueMode(view, info) {
   const node = info.node;
@@ -1010,7 +1091,7 @@ function buildValueMode(view, info) {
   if (!node) {
     const hint = document.createElement('div');
     hint.className = 'vf-hint';
-    hint.textContent = '该声明没有可展示的表达式节点（如函数定义），仅支持代码模式。';
+    hint.textContent = '该声明没有可展示的表达式节点（如函数定义），请使用「体检」或「代码」模式。';
     panel.appendChild(hint);
     return panel;
   }
@@ -1099,28 +1180,68 @@ function convertNodeType(node, newType) {
 }
 
 // ------------------------------- 代码模式 -------------------------------
-// Webview 无法嵌入原生编辑器，代码片段改为在原生编辑器里以只读虚拟文档打开
-function openCodeInEditor(view) {
-  vscodeApi.postMessage({ type: 'openCode', path: view.path.slice() });
+// 面板内嵌可编辑 Monaco：改动按最小差异实时写回源码，不重建面板以免编辑器被销毁
+// 面板每次重建都会丢弃旧 DOM，需要先销毁编辑器实例，避免实例泄漏
+let mountedViews = [];
+
+function disposeMountedEditors() {
+  for (const view of mountedViews) view.destroy();
+  mountedViews = [];
 }
 
-function buildCodeMode(view, info) {
+// 片段写回：只把新旧文本的最小差异替换到源码对应偏移，保留片段外的内容
+function commitCodeEdit(target, nextValue) {
+  const prev = target.value;
+  if (prev === nextValue) return;
+  let head = 0;
+  const max = Math.min(prev.length, nextValue.length);
+  while (head < max && prev[head] === nextValue[head]) head++;
+  let tail = 0;
+  while (tail < max - head && prev[prev.length - 1 - tail] === nextValue[nextValue.length - 1 - tail]) tail++;
+  const start = target.start + head;
+  const end = start + prev.length - head - tail;
+  const inserted = nextValue.slice(head, nextValue.length - tail);
+  target.value = nextValue;
+  state.text = state.text.slice(0, start) + inserted + state.text.slice(end);
+  ctx = LuaParser.parseLua(state.text);
+  sendHostEdit(start, end, inserted);
+  updateToolbar();
+}
+
+function buildEditorHost(info) {
+  const host = document.createElement('div');
+  host.className = 'monaco-host';
+  const target = { start: info.range.start, value: state.text.slice(info.range.start, info.range.end) };
+  const view = window.LuaMonaco.create(host, target.value, (nextValue) => commitCodeEdit(target, nextValue));
+  mountedViews.push(view);
+  return host;
+}
+
+function buildCodeMode(info) {
   const wrap = document.createElement('div');
   wrap.className = 'code-mode';
 
+  const bar = document.createElement('div');
+  bar.className = 'code-bar';
   const hint = document.createElement('div');
   hint.className = 'code-hint';
   hint.textContent = info
-    ? '该片段会在原生编辑器中以只读方式打开，支持语法高亮、折叠与查找（源码偏移 ' +
-      info.range.start + '..' + info.range.end + '）'
-    : '当前声明没有表达式节点，可在原生编辑器中查看完整声明代码。';
-  wrap.appendChild(hint);
+    ? '可直接编辑，改动会实时写回源码（仅替换当前片段，偏移 ' + info.range.start + '..' + info.range.end + '）'
+    : '当前声明没有可展示的表达式节点，可在表格或值视图中查看。';
+  bar.appendChild(hint);
+  wrap.appendChild(bar);
 
-  const btn = document.createElement('button');
-  btn.className = 'code-open-btn';
-  btn.type = 'button';
-  btn.textContent = '在编辑器中打开代码';
-  btn.addEventListener('click', () => openCodeInEditor(view));
-  wrap.appendChild(btn);
+  const body = document.createElement('div');
+  body.className = 'code-body';
+  if (info && window.LuaMonaco) {
+    body.appendChild(buildEditorHost(info));
+  } else if (info) {
+    const fallback = document.createElement('div');
+    fallback.className = 'code-fallback-hint';
+    fallback.textContent = '内嵌编辑器资源缺失，代码无法在内嵌视图中渲染；' +
+      '请在扩展源码目录执行 npm run build:editor 重新生成 media/vendor/monaco.js。';
+    body.appendChild(fallback);
+  }
+  wrap.appendChild(body);
   return wrap;
 }

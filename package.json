@@ -81,10 +81,15 @@
     }
   },
   "scripts": {
-    "test": "node test/parser.test.js",
+    "build:editor": "node build/build-editor.js",
+    "pretest": "node build/build-editor.js",
+    "test": "node test/parser.test.js && node test/lint.test.js",
+    "vscode:prepublish": "node build/build-editor.js",
     "package": "vsce package --allow-missing-repository --skip-license"
   },
   "devDependencies": {
-    "@vscode/vsce": "^2.32.0"
+    "@vscode/vsce": "^2.32.0",
+    "esbuild": "^0.28.2",
+    "monaco-editor": "^0.58.0"
   }
 }

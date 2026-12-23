@@ -3,11 +3,11 @@
 const vscode = require('vscode');
 const path = require('path');
 const LuaParser = require('./media/parser.js');
+const LuaLint = require('./media/lint.js');
 
 const OUTLINE_VIEW_ID = 'luaview.outline';
 const PANEL_VIEW_TYPE = 'luaview.panel';
 const OVERVIEW_KEY = '__overview__';
-const CODE_SCHEME = 'luaview-code';
 
 function isLuaDocument(doc) {
   if (!doc) return false;
@@ -18,99 +18,15 @@ function baseName(doc) {
   return path.basename(doc.uri.fsPath || doc.uri.path);
 }
 
-function shortHash(text) {
-  let h = 5381;
-  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
-  return h.toString(36);
-}
-
-// 声明对应的源码区间：顶层声明取整条赋值语句，嵌套字段取表范围或值区间
-function fragmentRange(res, pathLength) {
-  if (pathLength === 1 || !res.node) {
-    return { start: res.decl.declStart, end: res.decl.declEnd };
-  }
-  if (res.node.type === 'table') {
-    return { start: res.node.rangeStart, end: res.node.rangeEnd };
-  }
-  return { start: res.node.valueStart, end: res.node.valueEnd };
-}
-
-// 只读代码片段文档：以 luaview-code: 虚拟文档在原生编辑器中展示声明源码，源码变化时自动刷新
-class CodeFragmentProvider {
-  constructor() {
-    this.entries = new Map(); // uriString -> { uri, docUri, path, text }
-    this.emitter = new vscode.EventEmitter();
-    this.onDidChange = this.emitter.event;
-  }
-
-  provideTextDocumentContent(uri) {
-    const entry = this.entries.get(uri.toString());
-    return entry ? entry.text : '';
-  }
-
-  update(entry, doc) {
-    const text = doc.getText();
-    const res = LuaParser.resolveFieldPath(LuaParser.parseLua(text), entry.path);
-    if (!res) {
-      entry.text = '-- 源码中已找不到该声明：' + entry.path.join('.') + '\n';
-      return;
-    }
-    const range = fragmentRange(res, entry.path.length);
-    entry.text = text.slice(range.start, range.end);
-  }
-
-  async open(doc, path) {
-    const uri = vscode.Uri.parse(
-      CODE_SCHEME + ':/' + shortHash(doc.uri.toString()) + '/' + shortHash(JSON.stringify(path)) + '/' +
-      encodeURIComponent(path.join('.')) + '.lua'
-    );
-    const entry = { uri, docUri: doc.uri.toString(), path: path.slice(), text: '' };
-    this.entries.set(uri.toString(), entry);
-    this.update(entry, doc);
-    const textDoc = await vscode.workspace.openTextDocument(uri);
-    await vscode.window.showTextDocument(textDoc, {
-      viewColumn: vscode.ViewColumn.Beside,
-      preview: true,
-      preserveFocus: false,
-    });
-  }
-
-  refresh(doc) {
-    const docUri = doc.uri.toString();
-    for (const entry of this.entries.values()) {
-      if (entry.docUri !== docUri) continue;
-      this.update(entry, doc);
-      this.emitter.fire(entry.uri);
-    }
-  }
-
-  forget(doc) {
-    const docUri = doc.uri.toString();
-    for (const [key, entry] of Array.from(this.entries)) {
-      if (entry.docUri !== docUri) continue;
-      this.entries.delete(key);
-      entry.text = '';
-      this.emitter.fire(entry.uri);
-    }
-  }
-
-  dispose() {
-    this.emitter.dispose();
-    this.entries.clear();
-  }
-}
-
 // 可视化面板管理器：每个声明一个编辑器页签（默认作为可复用的预览页签），
 // 「可视化全部」使用单独的概览页签；同一文档的编辑串行写回并广播到所有面板。
 class VisualizationPanelManager {
   constructor(context) {
-    this.context = context;
     this.mediaRoot = vscode.Uri.file(path.join(context.extensionPath, 'media'));
     this.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'media', 'icon.svg'));
     this.panels = new Map(); // key -> entry
     this.previewEntry = null; // 当前可复用的预览页签
     this.editQueues = new Map(); // docUri -> Promise
-    this.codeFragments = new CodeFragmentProvider();
   }
 
   panelKey(docUri, suffix) {
@@ -140,7 +56,6 @@ class VisualizationPanelManager {
       key,
       panel,
       docUri,
-      pathKey,
       path: path.slice(),
       kind: 'single',
       ready: false,
@@ -165,7 +80,6 @@ class VisualizationPanelManager {
       key,
       panel,
       docUri,
-      pathKey: OVERVIEW_KEY,
       path: [],
       kind: 'overview',
       ready: false,
@@ -196,7 +110,6 @@ class VisualizationPanelManager {
     this.panels.delete(entry.key);
     entry.key = newKey;
     entry.docUri = docUri;
-    entry.pathKey = pathKey;
     entry.path = path.slice();
     entry.kind = 'single';
     entry.panel.title = path.join(' › ');
@@ -220,10 +133,20 @@ class VisualizationPanelManager {
         this.enqueueEdit(entry, msg);
         return;
       }
-      if (msg.type === 'openCode') {
+      if (msg.type === 'reveal') {
         const doc = findOpenDocument(entry.docUri);
-        const target = Array.isArray(msg.path) && msg.path.length ? msg.path : entry.path;
-        if (doc && target.length) this.codeFragments.open(doc, target);
+        if (!doc) return;
+        const textLength = doc.getText().length;
+        const start = Math.max(0, Math.min(Number(msg.start) || 0, textLength));
+        const end = Math.max(start, Math.min(Number(msg.end) || start, textLength));
+        const range = new vscode.Range(doc.positionAt(start), doc.positionAt(end));
+        vscode.window.showTextDocument(doc, {
+          preview: false,
+          preserveFocus: false,
+          selection: range,
+        }).then((editor) => {
+          editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+        }, () => {});
         return;
       }
       if (msg.type === 'pin') {
@@ -244,16 +167,20 @@ class VisualizationPanelManager {
   buildHtml(webview) {
     const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
     const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'parser.js'));
+    const lintUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'lint.js'));
     const panelUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'panel.js'));
     const uiUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'webview.js'));
     const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'webview.css'));
+    const monacoStyleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'vendor', 'monaco.css'));
+    const editorUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'vendor', 'monaco.js'));
 
     return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data:; script-src 'nonce-${nonce}'; worker-src ${webview.cspSource};">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${monacoStyleUri}">
 <link rel="stylesheet" href="${styleUri}">
 <title>Lua 视图</title>
 </head>
@@ -274,7 +201,9 @@ class VisualizationPanelManager {
     <div id="statusOverlay"></div>
   </div>
 </div>
+<script nonce="${nonce}" src="${editorUri}"></script>
 <script nonce="${nonce}" src="${scriptUri}"></script>
+<script nonce="${nonce}" src="${lintUri}"></script>
 <script nonce="${nonce}" src="${panelUri}"></script>
 <script nonce="${nonce}" src="${uiUri}"></script>
 </body>
@@ -339,7 +268,6 @@ class VisualizationPanelManager {
   }
 
   onDocumentChanged(doc) {
-    this.codeFragments.refresh(doc);
     this.postToDoc(doc.uri.toString(), {
       type: 'update',
       text: doc.getText(),
@@ -353,7 +281,6 @@ class VisualizationPanelManager {
 
   onDocumentClosed(doc) {
     const docUri = doc.uri.toString();
-    this.codeFragments.forget(doc);
     for (const entry of Array.from(this.panels.values())) {
       if (entry.docUri === docUri) entry.panel.dispose();
     }
@@ -371,7 +298,6 @@ class VisualizationPanelManager {
     this.panels.clear();
     this.previewEntry = null;
     this.editQueues.clear();
-    this.codeFragments.dispose();
   }
 }
 
@@ -384,8 +310,13 @@ function nodeSummary(node) {
   return node.type;
 }
 
-function declSummary(decl) {
-  if (decl.kind === 'func') return 'function · ' + decl.params.length + ' 个参数';
+function declSummary(decl, ctx) {
+  if (decl.kind === 'func') {
+    const base = 'function · ' + decl.params.length + ' 个参数';
+    if (!ctx) return base;
+    const count = LuaLint.analyzeFunction(ctx, decl).length;
+    return count ? base + ' · 建议 ' + count : base;
+  }
   return nodeSummary(decl.node);
 }
 
@@ -428,7 +359,7 @@ function fieldStart(node) {
 }
 
 class DeclTreeItem extends vscode.TreeItem {
-  constructor(document, decl) {
+  constructor(document, decl, ctx) {
     super(decl.name, collapsibleState(decl.node));
     const line = document.positionAt(decl.nameStart).line + 1;
     this.docUri = document.uri.toString();
@@ -436,8 +367,9 @@ class DeclTreeItem extends vscode.TreeItem {
     this.node = decl.node || null;
     // 稳定 id 让刷新后仍保留展开状态
     this.id = this.docUri + '::decl/' + decl.id;
-    this.description = declSummary(decl);
-    this.tooltip = decl.name + '\n' + declSummary(decl) + '\n' +
+    const summary = declSummary(decl, ctx);
+    this.description = summary;
+    this.tooltip = decl.name + '\n' + summary + '\n' +
       baseName(document) + ':' + line;
     this.iconPath = new vscode.ThemeIcon(declIcon(decl));
     this.contextValue = 'luaview.decl';
@@ -493,7 +425,7 @@ class LuaOutlineProvider {
     if (this.document && isLuaDocument(this.document)) {
       try {
         const ctx = LuaParser.parseLua(this.document.getText());
-        this.items = ctx.decls.map((decl) => new DeclTreeItem(this.document, decl));
+        this.items = ctx.decls.map((decl) => new DeclTreeItem(this.document, decl, ctx));
       } catch (e) {
         this.items = [];
       }
@@ -604,7 +536,6 @@ function activate(context) {
     outlineView,
     outlineProvider,
     panels,
-    vscode.workspace.registerTextDocumentContentProvider(CODE_SCHEME, panels.codeFragments),
     {
       dispose() {
         if (outlineTimer) clearTimeout(outlineTimer);
