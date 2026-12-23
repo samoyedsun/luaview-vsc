@@ -119,6 +119,7 @@ function buildModeSelect(view, info, cls) {
   select.addEventListener('change', () => {
     view.mode = select.value;
     renderPanel();
+    if (view.mode === 'code') openCodeInEditor(view);
   });
   return select;
 }
@@ -229,6 +230,7 @@ function updateModeSelect() {
   select.onchange = () => {
     view.mode = select.value;
     renderPanel();
+    if (view.mode === 'code') openCodeInEditor(view);
   };
 }
 
@@ -1027,7 +1029,7 @@ function buildValueMode(view, info) {
     panel.appendChild(typeRow);
     const hint = document.createElement('div');
     hint.className = 'vf-hint';
-    hint.textContent = '表节点包含 ' + node.children.length + ' 个直接子节点。请切换到「表格」模式查看网格，或「代码」模式编辑原始代码。';
+    hint.textContent = '表节点包含 ' + node.children.length + ' 个直接子节点。请切换到「表格」模式查看网格，或「代码」模式在原生编辑器中查看原始代码。';
     panel.appendChild(hint);
     return panel;
   }
@@ -1097,116 +1099,28 @@ function convertNodeType(node, newType) {
 }
 
 // ------------------------------- 代码模式 -------------------------------
+// Webview 无法嵌入原生编辑器，代码片段改为在原生编辑器里以只读虚拟文档打开
+function openCodeInEditor(view) {
+  vscodeApi.postMessage({ type: 'openCode', path: view.path.slice() });
+}
+
 function buildCodeMode(view, info) {
-  const code = state.text.slice(info.range.start, info.range.end);
   const wrap = document.createElement('div');
   wrap.className = 'code-mode';
 
-  const editor = document.createElement('div');
-  editor.className = 'code-wrap';
-
-  // 行号列（独立于滚动区，纵向滚动时用 transform 跟随）
-  const gutter = document.createElement('div');
-  gutter.className = 'code-gutter';
-  const gutterInner = document.createElement('div');
-  gutterInner.className = 'code-gutter-inner';
-  gutter.appendChild(gutterInner);
-  editor.appendChild(gutter);
-
-  // 滚动区：高亮层 + 透明输入层叠加
-  const scroll = document.createElement('div');
-  scroll.className = 'code-scroll';
-  const inner = document.createElement('div');
-  inner.className = 'code-inner';
-
-  const pre = document.createElement('pre');
-  pre.className = 'code-highlight';
-  pre.setAttribute('aria-hidden', 'true');
-  pre.innerHTML = highlightLua(code);
-
-  const ta = document.createElement('textarea');
-  ta.className = 'code-area';
-  ta.spellcheck = false;
-  ta.wrap = 'off';
-  ta.value = code;
-
-  inner.appendChild(pre);
-  inner.appendChild(ta);
-  scroll.appendChild(inner);
-  editor.appendChild(scroll);
-  wrap.appendChild(editor);
-
-  // 生成行号
-  const lineCount = code.split('\n').length;
-  let g = '';
-  for (let i = 1; i <= lineCount; i++) g += '<div class="code-gutter-line">' + i + '</div>';
-  gutterInner.innerHTML = g;
-
-  scroll.addEventListener('scroll', () => {
-    gutterInner.style.transform = 'translateY(' + -scroll.scrollTop + 'px)';
-  }, { passive: true });
-
-  // 实时同步状态：片段起点固定，终点随编辑变化
-  let curVal = code;
-
-  ta.addEventListener('keydown', (e) => {
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      const s = ta.selectionStart;
-      const epos = ta.selectionEnd;
-      ta.setRangeText('    ', s, epos, 'end');
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-      return;
-    }
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      ta.blur();
-    }
-  });
-
-  // 输入时立即同步源码与扩展，不重建面板（避免打断编辑）
-  ta.addEventListener('input', () => {
-    const val = ta.value;
-    if (val === curVal) return;
-    if (!val.trim()) return; // 清空暂不写回，失焦时统一处理
-    const d = computeDiff(curVal, val);
-    const gStart = info.range.start + d.start;
-    const gEnd = info.range.start + d.end;
-    state.text = state.text.slice(0, gStart) + d.newText + state.text.slice(gEnd);
-    curVal = val;
-    sendHostEdit(gStart, gEnd, d.newText);
-    updateToolbar();
-    pre.innerHTML = highlightLua(val);
-    const lc = val.split('\n').length;
-    let g = '';
-    for (let i = 1; i <= lc; i++) g += '<div class="code-gutter-line">' + i + '</div>';
-    gutterInner.innerHTML = g;
-    gutterInner.style.transform = 'translateY(' + -scroll.scrollTop + 'px)';
-  });
-
-  ta.addEventListener('change', () => {
-    const val = ta.value;
-    if (val === code) return;
-    if (!val.trim()) {
-      setStatus('代码内容不能为空', true);
-      renderPanel();
-      return;
-    }
-    if (val !== curVal) {
-      const d = computeDiff(curVal, val);
-      const gStart = info.range.start + d.start;
-      const gEnd = info.range.start + d.end;
-      state.text = state.text.slice(0, gStart) + d.newText + state.text.slice(gEnd);
-      curVal = val;
-      sendHostEdit(gStart, gEnd, d.newText);
-    }
-    setStatus('已写回代码：' + view.path.join('.'), false);
-    refreshForLocalEdit();
-  });
-
   const hint = document.createElement('div');
   hint.className = 'code-hint';
-  hint.textContent = '编辑实时同步到源码（偏移 ' + info.range.start + '..' + info.range.end + '）';
+  hint.textContent = info
+    ? '该片段会在原生编辑器中以只读方式打开，支持语法高亮、折叠与查找（源码偏移 ' +
+      info.range.start + '..' + info.range.end + '）'
+    : '当前声明没有表达式节点，可在原生编辑器中查看完整声明代码。';
   wrap.appendChild(hint);
+
+  const btn = document.createElement('button');
+  btn.className = 'code-open-btn';
+  btn.type = 'button';
+  btn.textContent = '在编辑器中打开代码';
+  btn.addEventListener('click', () => openCodeInEditor(view));
+  wrap.appendChild(btn);
   return wrap;
 }

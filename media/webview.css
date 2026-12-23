@@ -155,30 +155,6 @@ body {
   display: none;
 }
 
-/* 代码高亮 token（代码模式使用） */
-.tok-keyword {
-  color: #c792ea;
-}
-.tok-builtin {
-  color: #82aaff;
-}
-.tok-string {
-  color: #c3e88d;
-}
-.tok-number {
-  color: #f78c6c;
-}
-.tok-boolean {
-  color: #ff9cac;
-}
-.tok-comment {
-  color: #5c6a82;
-  font-style: italic;
-}
-.tok-func {
-  color: #ffcb6b;
-}
-
 /* ------------------------------- 面板 ------------------------------- */
 #panelRoot {
   position: absolute;
@@ -767,104 +743,38 @@ table.grid td.cell {
   cursor: pointer;
 }
 
-/* 代码模式 */
+/* 代码模式：面板内只提供入口，代码本身在原生编辑器的只读虚拟文档中查看 */
 .code-mode {
   display: flex;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
   height: 100%;
-}
-
-.code-wrap {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  background: #0b0f15;
-}
-
-.code-gutter {
-  flex: 0 0 42px;
-  width: 42px;
-  overflow: hidden;
-  position: relative;
-  background: #0b0f15;
-  border-right: 1px solid var(--border);
-  user-select: none;
-}
-
-.code-gutter-inner {
-  padding-top: 10px;
-  will-change: transform;
-}
-
-.code-gutter-line {
-  height: 20px;
-  line-height: 20px;
-  padding-right: 8px;
-  text-align: right;
-  color: #4b576b;
-  font-family: var(--mono);
-  font-size: 11px;
-}
-
-.code-scroll {
-  flex: 1;
-  min-width: 0;
-  overflow: auto;
-  position: relative;
-  background: #0b0f15;
-}
-
-.code-inner {
-  position: relative;
-  display: inline-block;
-  vertical-align: top;
-  min-width: 100%;
-  min-height: 100%;
-}
-
-.code-highlight,
-.code-area {
-  margin: 0;
-  padding: 10px 12px;
-  font-family: var(--mono);
-  font-size: 13px;
-  line-height: 20px;
-  tab-size: 4;
-  white-space: pre;
-  word-wrap: normal;
-  border: 0;
-}
-
-.code-highlight {
-  display: block;
-  pointer-events: none;
-  color: #c9d4e3;
-  min-height: 100%;
-}
-
-.code-area {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  resize: none;
-  overflow: hidden;
-  background: transparent;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  caret-color: #e8eef7;
-  outline: none;
+  padding: 24px;
+  text-align: center;
 }
 
 .code-hint {
-  flex: 0 0 24px;
-  display: flex;
-  align-items: center;
-  padding: 0 12px;
-  border-top: 1px solid var(--border);
-  background: #121721;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.7;
+  max-width: 460px;
+}
+
+.code-open-btn {
+  padding: 6px 16px;
+  background: #202838;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.code-open-btn:hover {
+  background: #2a3549;
+  border-color: var(--accent);
 }
 
 /* ------------------------------- 状态提示 ------------------------------- */

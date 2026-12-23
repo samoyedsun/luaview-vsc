@@ -3,16 +3,6 @@
 // 与扩展宿主通信；在纯浏览器预览（test/preview.html）下是可用的空实现
 const vscodeApi = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : { postMessage() {} };
 
-const LUA_KEYWORDS = new Set([
-  'and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function', 'goto',
-  'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then', 'true', 'until', 'while',
-]);
-const LUA_BUILTINS = new Set([
-  'pairs', 'ipairs', 'print', 'type', 'tostring', 'tonumber', 'require', 'select', 'next',
-  'rawget', 'rawset', 'pcall', 'xpcall', 'assert', 'error', 'setmetatable', 'getmetatable',
-  'math', 'string', 'table', 'os', 'io',
-]);
-
 let ctx = null;
 const state = {
   text: '',
@@ -39,118 +29,8 @@ const els = {
 };
 
 // ---------------------------------------------------------------------------
-// 代码高亮（代码模式使用）
-// ---------------------------------------------------------------------------
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-function span(cls, text) {
-  return '<span class="' + cls + '">' + escapeHtml(text) + '</span>';
-}
-
-function highlightLua(src) {
-  let out = '';
-  let i = 0;
-  const n = src.length;
-  while (i < n) {
-    const c = src[i];
-
-    // 注释
-    if (c === '-' && src[i + 1] === '-') {
-      let end;
-      if (src[i + 2] === '[') {
-        let j = i + 3;
-        while (src[j] === '=') j++;
-        if (src[j] === '[') {
-          const level = j - i - 2;
-          const close = ']' + '='.repeat(level) + ']';
-          const e = src.indexOf(close, j + 1);
-          end = e < 0 ? n : e + close.length;
-        }
-      }
-      if (end === undefined) {
-        const e = src.indexOf('\n', i);
-        end = e < 0 ? n : e;
-      }
-      out += span('tok-comment', src.slice(i, end));
-      i = end;
-      continue;
-    }
-
-    // 字符串
-    if (c === '"' || c === "'") {
-      let e = i + 1;
-      while (e < n) {
-        if (src[e] === '\\') {
-          e += 2;
-          continue;
-        }
-        if (src[e] === c) {
-          e++;
-          break;
-        }
-        if (src[e] === '\n') break;
-        e++;
-      }
-      if (e > n) e = n;
-      out += span('tok-string', src.slice(i, e));
-      i = e;
-      continue;
-    }
-    if (c === '[' && src[i + 1] === '[') {
-      const e = src.indexOf(']]', i + 2);
-      const end = e < 0 ? n : e + 2;
-      out += span('tok-string', src.slice(i, end));
-      i = end;
-      continue;
-    }
-
-    // 数字
-    if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
-      const m = /^(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)/.exec(src.slice(i));
-      const t = m ? m[0] : c;
-      out += span('tok-number', t);
-      i += t.length;
-      continue;
-    }
-
-    // 标识符 / 关键字
-    if (/[A-Za-z_]/.test(c)) {
-      let e = i + 1;
-      while (e < n && /[A-Za-z0-9_]/.test(src[e])) e++;
-      const w = src.slice(i, e);
-      let cls = '';
-      if (LUA_KEYWORDS.has(w)) cls = w === 'true' || w === 'false' || w === 'nil' ? 'tok-boolean' : 'tok-keyword';
-      else if (LUA_BUILTINS.has(w)) cls = 'tok-builtin';
-      else {
-        let j = e;
-        while (j < n && (src[j] === ' ' || src[j] === '\t')) j++;
-        if (src[j] === '(') cls = 'tok-func';
-      }
-      out += cls ? span(cls, w) : escapeHtml(w);
-      i = e;
-      continue;
-    }
-
-    out += escapeHtml(c);
-    i++;
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------------------
 // 源码同步与面板刷新
 // ---------------------------------------------------------------------------
-function computeDiff(oldText, newText) {
-  let p = 0;
-  const minLen = Math.min(oldText.length, newText.length);
-  while (p < minLen && oldText[p] === newText[p]) p++;
-  let s = 0;
-  while (s < oldText.length - p && s < newText.length - p &&
-         oldText[oldText.length - 1 - s] === newText[newText.length - 1 - s]) s++;
-  return { start: p, end: oldText.length - s, newText: newText.slice(p, newText.length - s) };
-}
-
 function refresh() {
   ctx = LuaParser.parseLua(state.text);
   renderPanel();

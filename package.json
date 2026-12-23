@@ -37,11 +37,6 @@
     },
     "commands": [
       {
-        "command": "luaScriptView.actionAtCursor",
-        "title": "可视化",
-        "category": "Lua 视图"
-      },
-      {
         "command": "luaScriptView.visualizeAll",
         "title": "可视化全部变量",
         "category": "Lua 视图",

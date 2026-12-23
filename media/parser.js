@@ -705,7 +705,7 @@
       j += 2;
     }
 
-    // 解析形参列表（用于参数定义/引用追踪）
+    // 解析形参列表（用于函数摘要显示参数个数）
     const params = [];
     if (isSym(code[j], '(')) {
       const close = ctx.match.get(j);
@@ -760,7 +760,7 @@
   }
 
   function parseAssignment(ctx, startIdx, isLocal) {
-    const { code, text } = ctx;
+    const { code } = ctx;
     const n = code.length;
     let i = startIdx + (isLocal ? 1 : 0);
     if (i >= n || code[i].type !== 'name') return null;
@@ -911,17 +911,6 @@
     return null;
   }
 
-  function findNodeByKeys(root, keys) {
-    let cur = root;
-    for (const f of keys) {
-      if (!cur || cur.type !== 'table') return null;
-      const child = cur.children.find((c) => c.key === f.key && !!c.keyIsString === !!f.isString);
-      if (!child) return null;
-      cur = child;
-    }
-    return cur;
-  }
-
   // path = [变量名, 字段1, 字段2, ...]
   function resolveFieldPath(ctx, path) {
     if (!path || path.length === 0) return null;
@@ -942,229 +931,6 @@
       cur = child;
     }
     return { decl, node: cur, parent, keyNode: cur };
-  }
-
-  // ---------------------------------------------------------------------------
-  // 右键标识符分析
-  // ---------------------------------------------------------------------------
-  function findFieldKeyHit(node, offset, path, token) {
-    if (!node || node.type !== 'table') return null;
-    for (const child of node.children) {
-      if (child.keyStart !== undefined && offset >= child.keyStart && offset < child.keyEnd) {
-        if (token && (token.type === 'name' || token.type === 'string')) {
-          return path.concat([child.key]);
-        }
-        return null;
-      }
-      if (child.type === 'table') {
-        const hit = findFieldKeyHit(child, offset, path.concat([child.key]), token);
-        if (hit) return hit;
-      }
-    }
-    return null;
-  }
-
-  function isLocalDeclToken(ctx, idx) {
-    const { code } = ctx;
-    let j = idx - 1;
-    while (j >= 0) {
-      const p = code[j];
-      if (isKw(p, 'local')) return true;
-      if (isSym(p, ',')) {
-        j--;
-        if (j >= 0 && code[j].type === 'name') {
-          j--;
-          continue;
-        }
-      }
-      return false;
-    }
-    return false;
-  }
-
-  // 提取 [ ... ] 索引表达式的键（与 buildTable 的键解析保持一致，便于匹配 child.key）
-  function bracketKey(ctx, open, rb) {
-    const { code, text } = ctx;
-    if (rb - open <= 1) return null;
-    const keyNode = classifyExpression(ctx, open + 1, rb);
-    if (keyNode && keyNode.type === 'string') return { key: keyNode.value, isString: true };
-    if (keyNode && keyNode.type === 'number') return { key: keyNode.value, isString: false };
-    return { key: text.slice(code[open + 1].start, code[rb - 1].end).trim(), isString: false };
-  }
-
-  // 从被点击的 name token 向左回退，重建 a.b.c / a[1]["k"].x 访问链
-  function accessChain(ctx, idx) {
-    const { code } = ctx;
-    const fields = []; // [{ key, isString }]
-    let cur = idx;
-    while (cur >= 0) {
-      const t = code[cur];
-      if (isSym(t, ']')) {
-        const open = ctx.match.get(cur);
-        if (open !== undefined && isSym(code[open], '[') && open >= 1) {
-          const info = bracketKey(ctx, open, cur);
-          if (info) fields.unshift(info);
-          cur = open - 1;
-          continue;
-        }
-        break;
-      }
-      if (cur >= 2 && isSym(code[cur - 1], '.')) {
-        if (t.type === 'name') {
-          fields.unshift({ key: t.value, isString: true });
-          cur -= 2;
-          continue;
-        }
-        break;
-      }
-      break;
-    }
-    return { rootIdx: cur, fields };
-  }
-
-  function findLocalDefinition(ctx, tokenName, beforeIdx) {
-    const { code } = ctx;
-    const depth = ctx.depthAt[beforeIdx];
-    for (let j = beforeIdx - 1; j >= 0; j--) {
-      if (isKw(code[j], 'local') && ctx.depthAt[j] <= depth) {
-        if (code[j + 1] && code[j + 1].type === 'name' && code[j + 1].value === tokenName) {
-          return code[j + 1].start;
-        }
-        // local a, b, c
-        let k = j + 1;
-        if (k < code.length && code[k].type === 'name') {
-          k++;
-          while (isSym(code[k], ',') && code[k + 1] && code[k + 1].type === 'name') {
-            if (code[k + 1].value === tokenName) return code[k + 1].start;
-            k += 2;
-          }
-        }
-      }
-    }
-    return -1;
-  }
-
-  // 在 offset 所属的最内层函数形参中查找同名参数定义位置（无则返回 -1）
-  function findFunctionParamDefinition(ctx, tokenName, offset) {
-    let best = null;
-    for (const d of ctx.decls) {
-      if (d.kind !== 'func' || !d.params || d.params.length === 0) continue;
-      if (offset < d.declStart || offset > d.declEnd) continue;
-      for (const p of d.params) {
-        if (p.name === tokenName) {
-          if (!best || (d.declEnd - d.declStart) < (best.declEnd - best.declStart)) {
-            best = { pos: p.start, declEnd: d.declEnd, declStart: d.declStart };
-          }
-          break;
-        }
-      }
-    }
-    return best ? best.pos : -1;
-  }
-
-  // token 是否恰为函数形参的定义位置
-  function isFunctionParamDefToken(ctx, tokenStart) {
-    for (const d of ctx.decls) {
-      if (d.kind !== 'func' || !d.params) continue;
-      for (const p of d.params) {
-        if (p.start === tokenStart) return true;
-      }
-    }
-    return false;
-  }
-
-  function analyzeIdentifier(ctx, offset) {
-    const { code, text } = ctx;
-    const none = { kind: 'None', token: null, name: '', fieldPath: null, hasDefinition: false, defPos: -1, defLabel: '' };
-
-    // 定位包含 offset 的标识符 token（仅 name；不落在字符串/注释内）
-    let token = null;
-    let tokIdx = -1;
-    for (let i = 0; i < code.length; i++) {
-      const t = code[i];
-      if (t.start > offset) break;
-      if (offset >= t.start && offset < t.end) {
-        token = t;
-        tokIdx = i;
-        break;
-      }
-    }
-    if (!token) return none;
-
-    // 1) 顶层声明名
-    for (const d of ctx.decls) {
-      if (token.type === 'name' && offset >= d.nameStart && offset < d.nameEnd) {
-        if (d.name.indexOf('.') >= 0) {
-          // 形如 A.B：仅当点击的是第一个名字时视作顶层定义
-          if (code[tokIdx].start === d.nameStart) {
-            return { kind: 'TopLevelDef', token, name: d.name, fieldPath: null, hasDefinition: true, defPos: d.nameStart, defLabel: d.name };
-          }
-        } else {
-          return { kind: 'TopLevelDef', token, name: d.name, fieldPath: null, hasDefinition: true, defPos: d.nameStart, defLabel: d.name };
-        }
-      }
-      if (d.node) {
-        const hit = findFieldKeyHit(d.node, offset, [d.name], token);
-        if (hit) {
-          return {
-            kind: 'FieldDef',
-            token,
-            name: hit[hit.length - 1],
-            fieldPath: hit,
-            hasDefinition: true,
-            defPos: offset,
-            defLabel: hit.join('.'),
-          };
-        }
-      }
-    }
-
-    if (token.type !== 'name') return none;
-
-    // 2) 局部变量定义本身（局部变量暂不支持可视化）
-    if (isLocalDeclToken(ctx, tokIdx)) {
-      return { kind: 'LocalDef', token, name: token.value, fieldPath: null, hasDefinition: true, defPos: token.start, defLabel: token.value };
-    }
-    // 2.5) 函数形参定义本身
-    if (isFunctionParamDefToken(ctx, token.start)) {
-      return { kind: 'LocalDef', token, name: token.value, fieldPath: null, hasDefinition: true, defPos: token.start, defLabel: token.value };
-    }
-
-    // 3) 引用：先处理 a.b.c 链
-    const chain = accessChain(ctx, tokIdx);
-    if (chain.fields.length > 0) {
-      const rootName = code[chain.rootIdx].value;
-      const decl = findDecl(ctx, rootName);
-      const label = rootName + chain.fields.map((f) => {
-        const k = String(f.key);
-        if (f.isString && isLuaIdentifier(k)) return '.' + k;
-        return '[' + (f.isString ? encodeLuaString(k) : k) + ']';
-      }).join('');
-      if (decl && decl.node) {
-        const target = findNodeByKeys(decl.node, chain.fields);
-        if (target && target.keyStart !== undefined) {
-          return { kind: 'Reference', token, name: token.value, fieldPath: chain.fields, hasDefinition: true, defPos: target.keyStart, defLabel: label };
-        }
-      }
-      const localPos = findLocalDefinition(ctx, rootName, tokIdx);
-      const paramPos = localPos < 0 ? findFunctionParamDefinition(ctx, rootName, token.end) : -1;
-      return { kind: 'Reference', token, name: token.value, fieldPath: chain.fields, hasDefinition: false, defPos: localPos >= 0 ? localPos : paramPos, defLabel: label };
-    }
-
-    // 4) 普通引用
-    const decl = findDecl(ctx, token.value);
-    if (decl) {
-      return { kind: 'Reference', token, name: token.value, fieldPath: null, hasDefinition: true, defPos: decl.nameStart, defLabel: decl.name };
-    }
-    const localPos = findLocalDefinition(ctx, token.value, tokIdx);
-    if (localPos >= 0) {
-      return { kind: 'Reference', token, name: token.value, fieldPath: null, hasDefinition: true, defPos: localPos, defLabel: token.value };
-    }
-    const paramPos = findFunctionParamDefinition(ctx, token.value, token.end);
-    if (paramPos >= 0) {
-      return { kind: 'Reference', token, name: token.value, fieldPath: null, hasDefinition: true, defPos: paramPos, defLabel: token.value };
-    }
-    return { kind: 'Reference', token, name: token.value, fieldPath: null, hasDefinition: false, defPos: -1, defLabel: '' };
   }
 
   // ---------------------------------------------------------------------------
@@ -1230,7 +996,6 @@
 
   return {
     parseLua,
-    analyzeIdentifier,
     findDecl,
     resolveFieldPath,
     collectGridColumns,

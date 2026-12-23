@@ -7,6 +7,7 @@ const LuaParser = require('./media/parser.js');
 const OUTLINE_VIEW_ID = 'luaview.outline';
 const PANEL_VIEW_TYPE = 'luaview.panel';
 const OVERVIEW_KEY = '__overview__';
+const CODE_SCHEME = 'luaview-code';
 
 function isLuaDocument(doc) {
   if (!doc) return false;
@@ -15,6 +16,88 @@ function isLuaDocument(doc) {
 
 function baseName(doc) {
   return path.basename(doc.uri.fsPath || doc.uri.path);
+}
+
+function shortHash(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+// 声明对应的源码区间：顶层声明取整条赋值语句，嵌套字段取表范围或值区间
+function fragmentRange(res, pathLength) {
+  if (pathLength === 1 || !res.node) {
+    return { start: res.decl.declStart, end: res.decl.declEnd };
+  }
+  if (res.node.type === 'table') {
+    return { start: res.node.rangeStart, end: res.node.rangeEnd };
+  }
+  return { start: res.node.valueStart, end: res.node.valueEnd };
+}
+
+// 只读代码片段文档：以 luaview-code: 虚拟文档在原生编辑器中展示声明源码，源码变化时自动刷新
+class CodeFragmentProvider {
+  constructor() {
+    this.entries = new Map(); // uriString -> { uri, docUri, path, text }
+    this.emitter = new vscode.EventEmitter();
+    this.onDidChange = this.emitter.event;
+  }
+
+  provideTextDocumentContent(uri) {
+    const entry = this.entries.get(uri.toString());
+    return entry ? entry.text : '';
+  }
+
+  update(entry, doc) {
+    const text = doc.getText();
+    const res = LuaParser.resolveFieldPath(LuaParser.parseLua(text), entry.path);
+    if (!res) {
+      entry.text = '-- 源码中已找不到该声明：' + entry.path.join('.') + '\n';
+      return;
+    }
+    const range = fragmentRange(res, entry.path.length);
+    entry.text = text.slice(range.start, range.end);
+  }
+
+  async open(doc, path) {
+    const uri = vscode.Uri.parse(
+      CODE_SCHEME + ':/' + shortHash(doc.uri.toString()) + '/' + shortHash(JSON.stringify(path)) + '/' +
+      encodeURIComponent(path.join('.')) + '.lua'
+    );
+    const entry = { uri, docUri: doc.uri.toString(), path: path.slice(), text: '' };
+    this.entries.set(uri.toString(), entry);
+    this.update(entry, doc);
+    const textDoc = await vscode.workspace.openTextDocument(uri);
+    await vscode.window.showTextDocument(textDoc, {
+      viewColumn: vscode.ViewColumn.Beside,
+      preview: true,
+      preserveFocus: false,
+    });
+  }
+
+  refresh(doc) {
+    const docUri = doc.uri.toString();
+    for (const entry of this.entries.values()) {
+      if (entry.docUri !== docUri) continue;
+      this.update(entry, doc);
+      this.emitter.fire(entry.uri);
+    }
+  }
+
+  forget(doc) {
+    const docUri = doc.uri.toString();
+    for (const [key, entry] of Array.from(this.entries)) {
+      if (entry.docUri !== docUri) continue;
+      this.entries.delete(key);
+      entry.text = '';
+      this.emitter.fire(entry.uri);
+    }
+  }
+
+  dispose() {
+    this.emitter.dispose();
+    this.entries.clear();
+  }
 }
 
 // 可视化面板管理器：每个声明一个编辑器页签（默认作为可复用的预览页签），
@@ -27,6 +110,7 @@ class VisualizationPanelManager {
     this.panels = new Map(); // key -> entry
     this.previewEntry = null; // 当前可复用的预览页签
     this.editQueues = new Map(); // docUri -> Promise
+    this.codeFragments = new CodeFragmentProvider();
   }
 
   panelKey(docUri, suffix) {
@@ -134,6 +218,12 @@ class VisualizationPanelManager {
       }
       if (msg.type === 'edit') {
         this.enqueueEdit(entry, msg);
+        return;
+      }
+      if (msg.type === 'openCode') {
+        const doc = findOpenDocument(entry.docUri);
+        const target = Array.isArray(msg.path) && msg.path.length ? msg.path : entry.path;
+        if (doc && target.length) this.codeFragments.open(doc, target);
         return;
       }
       if (msg.type === 'pin') {
@@ -249,6 +339,7 @@ class VisualizationPanelManager {
   }
 
   onDocumentChanged(doc) {
+    this.codeFragments.refresh(doc);
     this.postToDoc(doc.uri.toString(), {
       type: 'update',
       text: doc.getText(),
@@ -262,6 +353,7 @@ class VisualizationPanelManager {
 
   onDocumentClosed(doc) {
     const docUri = doc.uri.toString();
+    this.codeFragments.forget(doc);
     for (const entry of Array.from(this.panels.values())) {
       if (entry.docUri === docUri) entry.panel.dispose();
     }
@@ -279,6 +371,7 @@ class VisualizationPanelManager {
     this.panels.clear();
     this.previewEntry = null;
     this.editQueues.clear();
+    this.codeFragments.dispose();
   }
 }
 
@@ -476,38 +569,6 @@ async function visualizeDecl(panels, item) {
   panels.open(doc, item.declPath);
 }
 
-async function actionAtCursor(panels) {
-  const editor = vscode.window.activeTextEditor;
-  if (!editor || !isLuaDocument(editor.document)) {
-    vscode.window.showInformationMessage('请在 .lua 编辑器中把光标放在变量 / 字段名上再执行该命令。');
-    return;
-  }
-  const doc = editor.document;
-
-  const ctx = LuaParser.parseLua(doc.getText());
-  const offset = doc.offsetAt(editor.selection.active);
-  const r = LuaParser.analyzeIdentifier(ctx, offset);
-
-  if (r.kind === 'FieldDef' || r.kind === 'TopLevelDef') {
-    const targetPath = r.kind === 'FieldDef' ? r.fieldPath : [r.name];
-    panels.open(doc, targetPath);
-    return;
-  }
-
-  if (r.kind === 'LocalDef') {
-    vscode.window.showInformationMessage('局部变量暂不支持可视化：' + r.name);
-    return;
-  }
-
-  if (r.kind === 'Reference') {
-    vscode.window.showInformationMessage('该标识符是引用，请在定义名上执行可视化：' + r.name);
-    return;
-  }
-
-  // 空白处 / 非标识符：可视化全部
-  await visualizeAll(panels);
-}
-
 async function visualizeAll(panels) {
   const editor = vscode.window.activeTextEditor;
   if (!editor || !isLuaDocument(editor.document)) {
@@ -543,6 +604,7 @@ function activate(context) {
     outlineView,
     outlineProvider,
     panels,
+    vscode.workspace.registerTextDocumentContentProvider(CODE_SCHEME, panels.codeFragments),
     {
       dispose() {
         if (outlineTimer) clearTimeout(outlineTimer);
@@ -567,7 +629,6 @@ function activate(context) {
         outlineProvider.setDocument(ed && isLuaDocument(ed.document) ? ed.document : null);
       }
     }),
-    vscode.commands.registerCommand('luaScriptView.actionAtCursor', () => actionAtCursor(panels)),
     vscode.commands.registerCommand('luaScriptView.visualizeAll', () => visualizeAll(panels)),
     vscode.commands.registerCommand('luaScriptView.revealDecl', revealDecl),
     vscode.commands.registerCommand('luaScriptView.visualizeDecl', (item) => visualizeDecl(panels, item))

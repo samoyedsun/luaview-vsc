@@ -322,15 +322,17 @@ end
         check($('.value-panel .vf-name').textContent === 'Config', '值模式显示变量路径');
         modeSel.value = 'code';
         modeSel.dispatchEvent(new Event('change', { bubbles: true }));
-        let codeArea = $('.view-body .code-area');
-        check(!!codeArea && codeArea.value.indexOf('local Config = {') >= 0, '代码模式显示声明原始片段');
+        check(!!$('.view-body .code-open-btn'), '代码模式显示「在编辑器中打开代码」按钮');
+        const openMsg = window.__posted[window.__posted.length - 1];
+        check(openMsg.type === 'openCode' && openMsg.path.join('.') === 'Config',
+          '切换到代码模式请求宿主打开原生编辑器');
         check($('#modeSelect').value === 'code', '模式选择器同步为 code');
         modeSel.value = 'table';
         modeSel.dispatchEvent(new Event('change', { bubbles: true }));
         tbody = $('.view-body tbody');
         check(!!tbody && tbody.children.length === 5, '切回表格模式恢复网格');
 
-        // 8. init 切换嵌套路径 + 代码模式编辑
+        // 8. init 切换嵌套路径 + 代码模式请求原生编辑器
         initSingle(['Config', 'nested']);
         await sleep(20);
         check(state.rootPath.join('.') === 'Config.nested', 'init 切换到嵌套字段 Config.nested');
@@ -339,19 +341,17 @@ end
         check($('.view-body .tree-key.root').textContent === 'nested', '嵌套表根节点为 nested');
         $('#modeSelect').value = 'code';
         $('#modeSelect').dispatchEvent(new Event('change', { bubbles: true }));
-        const codeArea2 = $('.view-body .code-area');
-        check(!!codeArea2 && codeArea2.value.indexOf('a = 1') >= 0, '嵌套字段代码模式显示原始片段');
-        codeArea2.focus();
-        codeArea2.setSelectionRange(0, 0);
-        codeArea2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
-        check(codeArea2.value.indexOf('    {') === 0 && state.text.indexOf('nested =     {') >= 0,
-          '面板代码模式 Tab 插入 4 空格并写回');
-        await sleep(40);
-        codeArea2.value = '{ a = 2, b = "x" }';
-        codeArea2.dispatchEvent(new Event('change', { bubbles: true }));
-        check(state.text.indexOf('nested = { a = 2, b = "x" }') >= 0, '代码模式写回源码');
-        await sleep(60);
-        check(state.pendingEdits === 0, '代码模式编辑回显确认');
+        const nestedOpen = window.__posted[window.__posted.length - 1];
+        check(nestedOpen.type === 'openCode' && nestedOpen.path.join('.') === 'Config.nested',
+          '嵌套字段代码模式请求打开原生编辑器');
+        check(!!$('.view-body .code-open-btn'), '嵌套字段代码模式渲染打开按钮');
+        // 等价于旧版代码模式编辑：nested 改为 { a = 2, b = "x" }，供后续排版断言使用
+        window.__docText = window.__docText.replace('nested = { a = 1, b = "x" }', 'nested = { a = 2, b = "x" }');
+        postHost({ type: 'update', text: window.__docText, isDirty: false });
+        await sleep(20);
+        $('#modeSelect').value = 'table';
+        $('#modeSelect').dispatchEvent(new Event('change', { bubbles: true }));
+        check(!!$('.view-body tbody'), '切回表格模式恢复网格');
 
         // 9. 缺失路径
         initSingle(['Config', 'missing']);
@@ -384,8 +384,8 @@ end
         check($('#panelPath').textContent === 'Util.Helper', '函数声明路径显示 Util.Helper');
         check($('#modeSelect').value === 'code', '函数声明默认代码模式');
         check(optValues($('#modeSelect')) === 'code', '函数声明仅提供代码模式');
-        const fnArea = $('.view-body .code-area');
-        check(!!fnArea && fnArea.value.indexOf('function Util.Helper') >= 0, '函数代码模式显示完整定义');
+        const fnArea = $('.view-body .code-open-btn');
+        check(!!fnArea, '函数代码模式显示「在编辑器中打开代码」按钮');
 
         // 12. 概览面板：全部顶层声明
         initOverview();

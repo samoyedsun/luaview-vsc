@@ -31,21 +31,6 @@ const ctx = P.parseLua(SAMPLE);
 const decls = ctx.decls;
 const names = decls.map((d) => d.name);
 
-function offsetOf(snippet, occurrence) {
-  const idx = SAMPLE.indexOf(snippet);
-  assert(idx >= 0, 'snippet not found: ' + snippet);
-  const off = idx + (occurrence || 0);
-  return off;
-}
-
-function assertKind(off, expected) {
-  const r = P.analyzeIdentifier(ctx, off);
-  for (const k of Object.keys(expected)) {
-    assert.deepStrictEqual(r[k], expected[k], `analyze@${off} field ${k}`);
-  }
-  return r;
-}
-
 // 1) 顶层声明收集
 assert(names.includes('BASE'), 'BASE decl');
 assert(names.includes('Config'), 'Config decl');
@@ -78,85 +63,17 @@ assert.strictEqual(P.resolveFieldPath(ctx, ['Config', 'nested', 'b']).node.raw, 
 assert.strictEqual(P.resolveFieldPath(ctx, ['Config', 'deep', 'inner', 'x']).node.raw, '1');
 assert.strictEqual(P.resolveFieldPath(ctx, ['Config', 'missing']), null);
 
-// 3) 右键标识符分析
-assertKind(offsetOf('local Config') + 'local '.length + 2, { kind: 'TopLevelDef', name: 'Config' });
-assertKind(offsetOf('name = "测试配置"'), { kind: 'FieldDef', name: 'name' });
-assert.strictEqual(P.analyzeIdentifier(ctx, offsetOf('name = "测试配置"')).fieldPath.join('.'), 'Config.name');
-assert.strictEqual(P.analyzeIdentifier(ctx, offsetOf('a = 1, b = "x"')).fieldPath.join('.'), 'Config.nested.a');
-assert.strictEqual(P.analyzeIdentifier(ctx, offsetOf('x = 1, y = false')).fieldPath.join('.'), 'Config.deep.inner.x');
-assert.strictEqual(P.analyzeIdentifier(ctx, offsetOf('str key')).fieldPath.join('.'), 'Config.str key');
-
-// 引用 BASE（值表达式里）→ 找得到定义
-let r = assertKind(offsetOf('BASE .. "/path"'), { kind: 'Reference', name: 'BASE', hasDefinition: true });
-assert.strictEqual(r.defPos, offsetOf('BASE = "/data"'));
-// 引用 Single 在下面新增示例中验证；顶层声明引用
-r = assertKind(offsetOf('local a, b') + 'local a, '.length, { kind: 'TopLevelDef', name: 'b' });
-
-// 链式引用 Config.nested / Config.nested.a（在解析上下文里手工造文本）
-const SAMPLE2 = `local Config = { nested = { a = 1 } }
-local v1 = Config
-local v2 = Config.nested
-local v3 = Config.nested.a
-local v4 = Unknown.field
-function f(p)
-    local localVar = p
-    return localVar + p
-end
-local x = f(1)
-`;
-const ctx2 = P.parseLua(SAMPLE2);
-function off2(s, extra) {
-  const i = SAMPLE2.indexOf(s);
-  assert(i >= 0, 'missing ' + s);
-  return i + (extra || 0);
-}
-r = P.analyzeIdentifier(ctx2, off2('Config\n') + 2);
-assert.strictEqual(r.kind, 'Reference');
-assert.strictEqual(r.hasDefinition, true);
-assert.strictEqual(r.defPos, SAMPLE2.indexOf('Config = {'));
-r = P.analyzeIdentifier(ctx2, off2('Config.nested\n', 'Config.'.length + 2));
-assert.strictEqual(r.kind, 'Reference');
-assert.strictEqual(r.hasDefinition, true);
-assert.strictEqual(r.defPos, SAMPLE2.indexOf('nested = {'));
-assert.strictEqual(r.defLabel, 'Config.nested');
-r = P.analyzeIdentifier(ctx2, off2('Config.nested.a', 'Config.nested.'.length));
-assert.strictEqual(r.hasDefinition, true);
-assert.strictEqual(r.defPos, SAMPLE2.indexOf('a = 1'));
-r = P.analyzeIdentifier(ctx2, off2('Unknown.field', 'Unknown.'.length + 1));
-assert.strictEqual(r.hasDefinition, false);
-assert.strictEqual(r.kind, 'Reference');
-// 局部变量定义与引用
-r = P.analyzeIdentifier(ctx2, off2('localVar = p') + 2);
-assert.strictEqual(r.kind, 'LocalDef');
-assert.strictEqual(r.name, 'localVar');
-r = P.analyzeIdentifier(ctx2, off2('return localVar') + 'return '.length + 3);
-assert.strictEqual(r.kind, 'Reference');
-assert.strictEqual(r.hasDefinition, true);
-assert.strictEqual(r.defPos, SAMPLE2.indexOf('localVar = p'));
-// 函数参数定义与引用（参数建立定义位置）
-r = P.analyzeIdentifier(ctx2, off2('f(p)') + 'f('.length);
-assert.strictEqual(r.kind, 'LocalDef');
-assert.strictEqual(r.name, 'p');
-r = P.analyzeIdentifier(ctx2, off2('localVar = p', 'localVar = '.length));
-assert.strictEqual(r.kind, 'Reference');
-assert.strictEqual(r.hasDefinition, true);
-assert.strictEqual(r.defPos, SAMPLE2.indexOf('f(p)') + 'f('.length);
-assert.strictEqual(r.defLabel, 'p');
-// 标点/空白 → None
-r = P.analyzeIdentifier(ctx2, off2('local v1 = Config') + 'local'.length);
-assert.strictEqual(r.kind, 'None');
-
-// 4) 编辑后重解析
+// 3) 编辑后重解析
 const edited = SAMPLE.replace('count = 10', 'count = 25');
 const ctx3 = P.parseLua(edited);
 assert.strictEqual(P.findDecl(ctx3, 'Config').node.children.find((c) => c.key === 'count').raw, '25');
 
-// 5) 编码/解码
+// 4) 编码/解码
 assert.strictEqual(P.encodeLuaString('a"b\n中文'), '"a\\"b\\n中文"');
 assert.strictEqual(P.decodeLuaString('"a\\"b\\n中文"'), 'a"b\n中文');
 assert.strictEqual(P.decodeLuaString("'it\\'s'"), "it's");
 
-// 6) 网格列/行/折叠
+// 5) 网格列/行/折叠
 const cols = P.collectGridColumns(cfg.node).map((c) => (c.isString ? 's:' : 'n:') + c.key);
 // 列 = 所有标量字段键（表字段自身作为行展示，不占列）
 assert.deepStrictEqual(cols, [
@@ -173,7 +90,7 @@ const collapsed = new Set([P.pathKey(['deep'])]);
 const rows2 = P.collectGridRows(cfg.node, collapsed);
 assert.deepStrictEqual(rows2.map((x) => x.path.join('.')), ['', 'nested', 'items', 'deep']);
 
-// 7) 网格结构编辑辅助函数
+// 6) 网格结构编辑辅助函数
 assert.deepStrictEqual(P.addChildKey(cfg.node), { key: '10', keyIsString: false });
 const itemsNode = cfg.node.children.find((c) => c.key === 'items');
 assert.deepStrictEqual(P.addChildKey(itemsNode), { key: '3', keyIsString: false });
@@ -193,7 +110,7 @@ const scalarKeyNodes = P.collectScalarKeyNodes(cfg.node);
 assert.deepStrictEqual(scalarKeyNodes.map((n) => n.key).sort(),
   ['9', 'a', 'b', 'count', 'enabled', 'name', 'ref', 'str key', 'x', 'y']);
 
-// 8) 轻量 CST：表项跨度 / 分隔符 / 排版风格 / 最小插入删除
+// 7) 轻量 CST：表项跨度 / 分隔符 / 排版风格 / 最小插入删除
 assert.strictEqual(cfg.node.multiline, true);
 assert.strictEqual(cfg.node.indent, '    ');
 assert.strictEqual(nested.multiline, false);
