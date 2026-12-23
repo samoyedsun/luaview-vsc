@@ -7,5 +7,6 @@ test/**
 .gitignore
 node_modules/**
 package-lock.json
+preview.png
 *.vsix
 .tmp*
