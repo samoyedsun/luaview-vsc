@@ -1,96 +1,87 @@
 'use strict';
 
-// 脚本视图浮窗：表格 / 值 / 代码 三种模式（依赖 webview.js 中的全局 state、ctx、els、postEdit）
+// 编辑器面板可视化：单声明面板 / 全部声明概览面板（依赖 webview.js 中的全局 state、ctx、els、postEdit）
+
+const MODE_LABELS = { table: '表格', value: '值', code: '代码' };
 
 function nodeModes(node) {
   if (!node) return ['code'];
   return node.type === 'table' ? ['table', 'value', 'code'] : ['value', 'code'];
 }
 
-function findWindow(path) {
-  const pk = LuaParser.pathKey(path);
-  return state.windows.find((w) => w.pathKey === pk) || null;
+function defaultMode(node) {
+  if (!node) return 'code';
+  return node.type === 'table' ? 'table' : 'value';
 }
 
-function defaultRect() {
-  const layer = els.floatLayer;
-  const count = state.windows.length;
-  const lw = layer.clientWidth || 320;
-  const lh = layer.clientHeight || 480;
-  const w = Math.max(160, Math.min(680, lw - 16));
-  const h = Math.max(140, Math.min(400, lh - 32));
-  return {
-    w,
-    h,
-    x: Math.max(0, Math.min(8 + (count % 7) * 20, lw - w - 8)),
-    y: Math.max(0, Math.min(8 + (count % 7) * 20, lh - h - 8)),
-  };
-}
-
-function createWindow(path, mode) {
-  const rect = defaultRect();
+function createView(path, mode) {
   const resolved = LuaParser.resolveFieldPath(ctx, path);
-  const win = {
+  const node = resolved ? resolved.node : null;
+  const view = {
     id: ++state.seq,
     path: path.slice(),
     pathKey: LuaParser.pathKey(path),
     mode: mode || null,
-    x: rect.x,
-    y: rect.y,
-    w: rect.w,
-    h: rect.h,
-    z: ++state.zTop,
     collapsed: new Set(),
+    filter: { node: '', columns: {} },
   };
-  const modes = nodeModes(resolved ? resolved.node : null);
-  if (!win.mode || modes.indexOf(win.mode) < 0) {
-    win.mode = !resolved || !resolved.node ? 'code' : resolved.node.type === 'table' ? 'table' : 'value';
-  }
-  state.windows.push(win);
-  return win;
+  const modes = nodeModes(node);
+  if (!view.mode || modes.indexOf(view.mode) < 0) view.mode = defaultMode(node);
+  return view;
 }
 
-function openWindow(path, mode) {
-  const resolved = LuaParser.resolveFieldPath(ctx, path);
-  if (!resolved) {
-    setStatus('声明或字段不存在: ' + path.join('.'), true);
-    return null;
-  }
-  let win = findWindow(path);
-  if (!win) {
-    win = createWindow(path, mode);
-  } else {
-    const modes = nodeModes(resolved.node);
-    if (mode && modes.indexOf(mode) >= 0) win.mode = mode;
-    win.z = ++state.zTop;
-  }
-  renderFloats();
-  return win;
+function overviewTargets() {
+  return ctx.decls.filter((d) => (d.kind === 'var' && d.node) || d.kind === 'func');
 }
 
-function visualizeAll() {
-  const targets = ctx.decls.filter((d) => (d.kind === 'var' && d.node) || d.kind === 'func');
-  if (targets.length === 0) {
-    setStatus('没有可可视化的顶层声明', true);
+// 根据面板类型同步视图列表：单声明面板固定 1 个视图；概览面板跟随当前源码中的顶层声明
+function syncViews() {
+  if (!state.fileName) {
+    state.views = [];
     return;
   }
-  for (const d of targets) {
-    const existing = findWindow([d.name]);
-    if (existing) {
-      existing.z = ++state.zTop;
-    } else {
-      createWindow([d.name]);
+  if (state.panelKind === 'overview') {
+    const prev = new Map(state.views.map((v) => [v.pathKey, v]));
+    const next = [];
+    for (const d of overviewTargets()) {
+      const path = [d.name];
+      const key = LuaParser.pathKey(path);
+      let view = prev.get(key);
+      if (view) {
+        view.path = path;
+        const resolved = LuaParser.resolveFieldPath(ctx, path);
+        if (resolved) {
+          const modes = nodeModes(resolved.node);
+          if (modes.indexOf(view.mode) < 0) view.mode = defaultMode(resolved.node);
+        }
+      } else {
+        view = createView(path);
+      }
+      next.push(view);
+    }
+    state.views = next;
+    return;
+  }
+  const path = state.rootPath;
+  const key = LuaParser.pathKey(path);
+  let view = state.views.find((v) => v.pathKey === key);
+  if (!view) {
+    view = createView(path);
+  } else {
+    const resolved = LuaParser.resolveFieldPath(ctx, path);
+    if (resolved) {
+      const modes = nodeModes(resolved.node);
+      if (modes.indexOf(view.mode) < 0) view.mode = defaultMode(resolved.node);
     }
   }
-  renderFloats();
-  setStatus('可视化全部：' + targets.length + ' 个顶层声明', false);
+  state.views = [view];
 }
 
-function windowInfo(win) {
-  const res = LuaParser.resolveFieldPath(ctx, win.path);
+function windowInfo(view) {
+  const res = LuaParser.resolveFieldPath(ctx, view.path);
   if (!res) return null;
   let range;
-  if (win.path.length === 1) {
+  if (view.path.length === 1) {
     range = { start: res.decl.declStart, end: res.decl.declEnd };
   } else if (!res.node) {
     return null;
@@ -102,162 +93,156 @@ function windowInfo(win) {
   return { decl: res.decl, node: res.node, range };
 }
 
-function renderFloats() {
-  const layer = els.floatLayer;
-  layer.innerHTML = '';
-  const sorted = state.windows.slice().sort((a, b) => a.z - b.z);
-  for (const win of sorted) layer.appendChild(buildFloatWindow(win));
-  // 重建后 body 是全新元素，需在挂载到文档后再恢复各表格的滚动位置
-  for (const win of sorted) {
-    const g = win._gridRef;
-    if (!g || !g.body) continue;
-    if (win._scrollTop) g.body.scrollTop = win._scrollTop;
-    if (win._scrollLeft) g.body.scrollLeft = win._scrollLeft;
-  }
+function buildMissing(view) {
+  const miss = document.createElement('div');
+  miss.className = 'view-missing';
+  miss.textContent = '声明或字段已不存在：' + view.path.join('.');
+  const sub = document.createElement('div');
+  sub.className = 'sub';
+  sub.textContent = '源码中已找不到对应定义，面板暂时无法渲染；恢复定义后会自动重新出现。';
+  miss.appendChild(sub);
+  return miss;
 }
 
-function buildFloatWindow(win) {
-  const el = document.createElement('div');
-  el.className = 'float-window';
-  el.dataset.winId = String(win.id);
-  el.style.left = win.x + 'px';
-  el.style.top = win.y + 'px';
-  el.style.width = win.w + 'px';
-  el.style.height = win.h + 'px';
-  el.style.zIndex = String(win.z);
-
-  el.addEventListener('mousedown', () => {
-    win.z = ++state.zTop;
-    el.style.zIndex = String(win.z);
-  });
-
-  const header = document.createElement('div');
-  header.className = 'float-header';
-  header.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
-    if (e.target.closest('select,button')) return;
-    startDrag(win, el, e);
-  });
-
-  const title = document.createElement('div');
-  title.className = 'float-title';
-  title.textContent = win.path.join(' › ');
-  title.title = win.path.join('.');
-  header.appendChild(title);
-
-  const info = windowInfo(win);
-  const modes = nodeModes(info ? info.node : null);
-  const labels = { table: '表格', value: '值', code: '代码' };
+function buildModeSelect(view, info, cls) {
   const select = document.createElement('select');
-  select.className = 'float-mode';
+  select.className = cls;
   select.title = '视图模式';
+  const modes = info ? nodeModes(info.node) : [view.mode];
   for (const m of modes) {
     const opt = document.createElement('option');
     opt.value = m;
-    opt.textContent = labels[m];
-    if (m === win.mode) opt.selected = true;
+    opt.textContent = MODE_LABELS[m];
+    if (m === view.mode) opt.selected = true;
     select.appendChild(opt);
   }
   select.addEventListener('change', () => {
-    win.mode = select.value;
-    renderFloats();
+    view.mode = select.value;
+    renderPanel();
   });
-  header.appendChild(select);
+  return select;
+}
 
-  const closeBtn = document.createElement('button');
-  closeBtn.className = 'float-close';
-  closeBtn.textContent = '×';
-  closeBtn.title = '关闭';
-  closeBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    state.windows = state.windows.filter((w) => w.id !== win.id);
-    renderFloats();
-  });
-  header.appendChild(closeBtn);
-  el.appendChild(header);
-
+function buildViewBody(view, info) {
   const body = document.createElement('div');
-  body.className = 'float-body';
+  body.className = 'view-body';
+  view._gridRef = null;
   if (!info) {
-    const miss = document.createElement('div');
-    miss.className = 'float-missing';
-    miss.textContent = '声明或字段已不存在：' + win.path.join('.');
-    const sub = document.createElement('div');
-    sub.className = 'sub';
-    sub.textContent = '源码中已找不到对应定义，窗口暂时无法渲染；恢复定义后会自动重新出现。';
-    miss.appendChild(sub);
-    body.appendChild(miss);
-  } else if (win.mode === 'table' && info.node && info.node.type === 'table') {
-    body.appendChild(buildGridMode(win, info));
-    win._gridRef.body = body;
-    renderGridRows(win);
-    body.addEventListener('scroll', () => {
-      win._scrollTop = body.scrollTop;
-      win._scrollLeft = body.scrollLeft;
-      renderGridRows(win);
-    }, { passive: true });
-  } else if (win.mode === 'value') {
-    body.appendChild(buildValueMode(win, info));
+    body.appendChild(buildMissing(view));
+    return body;
+  }
+  if (view.mode === 'table' && info.node && info.node.type === 'table') {
+    body.classList.add('table-mode');
+    body.appendChild(buildGridMode(view, info));
+    renderGridRows(view);
+  } else if (view.mode === 'value') {
+    body.appendChild(buildValueMode(view, info));
   } else {
-    body.appendChild(buildCodeMode(win, info));
+    body.appendChild(buildCodeMode(view, info));
   }
-  el.appendChild(body);
-
-  const grip = document.createElement('div');
-  grip.className = 'float-resize';
-  grip.title = '拖动调整大小';
-  grip.addEventListener('mousedown', (e) => {
-    e.stopPropagation();
-    startResize(win, el, e);
-  });
-  el.appendChild(grip);
-  return el;
+  return body;
 }
 
-function startDrag(win, el, e) {
-  e.preventDefault();
-  const sx = e.clientX;
-  const sy = e.clientY;
-  const ox = win.x;
-  const oy = win.y;
-  const layer = els.floatLayer;
-  function onMove(ev) {
-    const nx = Math.max(0, Math.min(layer.clientWidth - 80, ox + ev.clientX - sx));
-    const ny = Math.max(0, Math.min(layer.clientHeight - 32, oy + ev.clientY - sy));
-    win.x = nx;
-    win.y = ny;
-    el.style.left = nx + 'px';
-    el.style.top = ny + 'px';
+function buildOverviewSection(view) {
+  const info = windowInfo(view);
+  const section = document.createElement('section');
+  section.className = 'view-section';
+  section.dataset.pathKey = view.pathKey;
+
+  const header = document.createElement('div');
+  header.className = 'view-header';
+  const title = document.createElement('span');
+  title.className = 'view-title';
+  title.textContent = view.path.join(' › ');
+  title.title = view.path.join('.');
+  header.appendChild(title);
+
+  const kind = document.createElement('span');
+  kind.className = 'view-kind';
+  if (!info) {
+    kind.textContent = '已失效';
+  } else if (info.decl.kind === 'func') {
+    kind.textContent = 'function · ' + info.decl.params.length + ' 个参数';
+  } else if (!info.node) {
+    kind.textContent = '表达式';
+  } else if (info.node.type === 'table') {
+    kind.textContent = 'table · ' + info.node.children.length + ' 项';
+  } else {
+    kind.textContent = info.node.type;
   }
-  function onUp() {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onUp);
-  }
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', onUp);
+  header.appendChild(kind);
+
+  const spacer = document.createElement('span');
+  spacer.className = 'spacer';
+  header.appendChild(spacer);
+  header.appendChild(buildModeSelect(view, info, 'view-mode'));
+  section.appendChild(header);
+  section.appendChild(buildViewBody(view, info));
+  return section;
 }
 
-function startResize(win, el, e) {
-  e.preventDefault();
-  const sx = e.clientX;
-  const sy = e.clientY;
-  const ow = win.w;
-  const oh = win.h;
-  const layer = els.floatLayer;
-  function onMove(ev) {
-    const nw = Math.max(160, Math.min(Math.max(160, layer.clientWidth - win.x), ow + ev.clientX - sx));
-    const nh = Math.max(140, Math.min(Math.max(140, layer.clientHeight - win.y), oh + ev.clientY - sy));
-    win.w = nw;
-    win.h = nh;
-    el.style.width = nw + 'px';
-    el.style.height = nh + 'px';
+function renderPanel() {
+  syncViews();
+  const root = els.panelRoot;
+  if (!root) return;
+  const overview = state.panelKind === 'overview';
+  root.className = overview ? 'panel-overview' : 'panel-single';
+  root.innerHTML = '';
+  for (const view of state.views) {
+    if (overview) {
+      root.appendChild(buildOverviewSection(view));
+    } else {
+      root.appendChild(buildViewBody(view, windowInfo(view)));
+    }
   }
-  function onUp() {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onUp);
+  // 重建后 body 是全新元素，需在挂载到文档后再恢复各表格的滚动位置
+  for (const view of state.views) {
+    const g = view._gridRef;
+    if (!g || !g.body) continue;
+    if (view._scrollTop) g.body.scrollTop = view._scrollTop;
+    if (view._scrollLeft) g.body.scrollLeft = view._scrollLeft;
   }
-  window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', onUp);
+  updatePanelChrome();
+}
+
+function updateModeSelect() {
+  const select = els.modeSelect;
+  if (!select) return;
+  if (state.panelKind !== 'single' || state.views.length === 0) {
+    select.hidden = true;
+    select.innerHTML = '';
+    select.onchange = null;
+    return;
+  }
+  const view = state.views[0];
+  const info = windowInfo(view);
+  const modes = info ? nodeModes(info.node) : [view.mode];
+  select.hidden = false;
+  select.innerHTML = '';
+  for (const m of modes) {
+    const opt = document.createElement('option');
+    opt.value = m;
+    opt.textContent = MODE_LABELS[m];
+    if (m === view.mode) opt.selected = true;
+    select.appendChild(opt);
+  }
+  select.onchange = () => {
+    view.mode = select.value;
+    renderPanel();
+  };
+}
+
+function updatePanelChrome() {
+  if (els.panelPath) {
+    if (state.panelKind === 'overview') {
+      els.panelPath.textContent = '全部声明';
+      els.panelPath.title = '当前文件所有顶层声明的可视化概览';
+    } else {
+      els.panelPath.textContent = state.rootPath.join(' › ');
+      els.panelPath.title = state.rootPath.join('.');
+    }
+  }
+  updateModeSelect();
 }
 
 // ------------------------------- 表格模式 -------------------------------
@@ -334,14 +319,14 @@ function deleteEntry(parent, child, statusMsg) {
   postEdit(start, end, '', statusMsg);
 }
 
-function renameNodeKey(node, parent, newKey) {
+function renameNodeKey(node, newKey) {
   newKey = String(newKey).trim();
-  if (!newKey || newKey === node.key) { renderFloats(); return; }
+  if (!newKey || newKey === node.key) { renderPanel(); return; }
   const keyIsString = node.keyIsString || !LuaParser.isLuaNumber(newKey);
   postEdit(node.keyStart, node.keyEnd, LuaParser.renderKeyText(newKey, keyIsString), '已重命名键名: ' + newKey);
 }
 
-function toggleNodeKeyType(node, parent) {
+function toggleNodeKeyType(node) {
   postEdit(node.keyStart, node.keyEnd, LuaParser.renderKeyText(node.key, !node.keyIsString), '已切换键类型');
 }
 
@@ -412,10 +397,199 @@ const GRID_VIRTUALIZE_THRESHOLD = 200;
 const GRID_OVERSCAN = 12;
 const GRID_ROW_H = 30; // 与 webview.css 中 table.grid td 的高度保持一致
 
-function buildGridMode(win, info) {
+function columnFilterId(col) {
+  return (col.isString ? 's:' : 'n:') + String(col.key);
+}
+
+function gridRowKeyText(view, row) {
+  if (row.depth === 0) return view.path[view.path.length - 1] || '';
+  return row.node.keyIsString ? row.node.key : '[' + row.node.key + ']';
+}
+
+function scalarSearchText(node) {
+  if (node.type === 'string') return (node.value || '') + '\n' + (node.raw || '');
+  if (node.type === 'boolean') return node.value ? 'true' : 'false';
+  if (node.type === 'nil') return 'nil';
+  return node.raw || '';
+}
+
+function cellMatchesQuery(node, q) {
+  if (!q) return false;
+  return scalarSearchText(node).toLowerCase().indexOf(q) >= 0;
+}
+
+function cellForColumn(row, col) {
+  return row.node.children.find((c) => c.key === col.key && !!c.keyIsString === col.isString && c.type !== 'table') || null;
+}
+
+function normalizeGridFilter(view, columns) {
+  if (!view.filter || typeof view.filter !== 'object') view.filter = { node: '', columns: {} };
+  if (typeof view.filter.node !== 'string') view.filter.node = '';
+  if (!view.filter.columns || typeof view.filter.columns !== 'object') view.filter.columns = {};
+  const nodeQ = view.filter.node.trim().toLowerCase();
+  const colQs = {};
+  let hasColumn = false;
+  for (const col of columns) {
+    const id = columnFilterId(col);
+    const q = String(view.filter.columns[id] || '').trim().toLowerCase();
+    if (q) {
+      colQs[id] = q;
+      hasColumn = true;
+    }
+  }
+  return { node: nodeQ, columns: colQs, filtering: !!nodeQ || hasColumn };
+}
+
+function rowMatchesFilters(view, row, columns, f) {
+  if (f.node && gridRowKeyText(view, row).toLowerCase().indexOf(f.node) < 0) return false;
+  for (const col of columns) {
+    const q = f.columns[columnFilterId(col)];
+    if (!q) continue;
+    const child = cellForColumn(row, col);
+    if (!child || !cellMatchesQuery(child, q)) return false;
+  }
+  return true;
+}
+
+// 计算筛选后的可见行：只保留命中行及其祖先路径，保持树形层级可读
+function computeVisibleGridRows(view, node, columns) {
+  const f = normalizeGridFilter(view, columns);
+  const allRows = LuaParser.collectGridRows(node, f.filtering ? null : view.collapsed);
+  if (!f.filtering) {
+    return { rows: allRows, hitKeys: new Set(), queries: f, filtering: false, matched: 0, total: allRows.length };
+  }
+  const selfMatch = new Set();
+  for (const row of allRows) {
+    if (rowMatchesFilters(view, row, columns, f)) selfMatch.add(row.pathKey);
+  }
+  const keep = new Set();
+  for (const row of allRows) {
+    if (!selfMatch.has(row.pathKey)) continue;
+    for (let k = row.path.length; k >= 0; k--) keep.add(LuaParser.pathKey(row.path.slice(0, k)));
+  }
+  const rows = allRows.filter((row) => keep.has(row.pathKey));
+  return { rows, hitKeys: selfMatch, queries: f, filtering: true, matched: selfMatch.size, total: allRows.length };
+}
+
+function updateGridFilterStatus(view) {
+  const g = view._gridRef;
+  if (!g || !g.statusEl) return;
+  g.statusEl.textContent = g.filtering
+    ? '匹配 ' + g.matched + ' 行 · 显示 ' + g.rows.length + ' / ' + g.total
+    : '共 ' + g.total + ' 行';
+}
+
+function refreshGridFilter(view) {
+  const g = view._gridRef;
+  if (!g) return;
+  const res = computeVisibleGridRows(view, g.node, g.columns);
+  g.rows = res.rows;
+  g.hitKeys = res.hitKeys;
+  g.queries = res.queries;
+  g.filtering = res.filtering;
+  g.matched = res.matched;
+  g.total = res.total;
+  view._scrollTop = 0;
+  view._scrollLeft = 0;
+  if (g.body) {
+    g.body.scrollTop = 0;
+    g.body.scrollLeft = 0;
+  }
+  renderGridRows(view);
+  updateGridFilterStatus(view);
+}
+
+// 可折叠行：带子表的表节点（只有标量字段时折叠不产生效果）
+function foldableRows(node) {
+  return LuaParser.collectGridRows(node, null).filter(
+    (row) => row.node.children.some((c) => c.type === 'table')
+  );
+}
+
+// 按层级折叠：level=0 全部展开；否则折叠所有「深度 >= level-1」的表节点，即只展开到第 level 层
+function setGridFoldLevel(view, level) {
+  const g = view._gridRef;
+  if (!g) return;
+  view.collapsed.clear();
+  if (level > 0) {
+    for (const row of foldableRows(g.node)) {
+      if (row.depth >= level - 1) view.collapsed.add(row.pathKey);
+    }
+  }
+  refreshGridFilter(view);
+}
+
+// 当前折叠状态对应的层级：0=全部展开，正数=展开层数，'custom'=手动折叠
+function gridFoldLevel(view, rows) {
+  const collapsedRows = rows.filter((row) => view.collapsed.has(row.pathKey));
+  if (collapsedRows.length === 0) return 0;
+  const minDepth = collapsedRows.reduce((m, row) => Math.min(m, row.depth), Infinity);
+  const expected = rows.filter((row) => row.depth >= minDepth);
+  return expected.every((row) => view.collapsed.has(row.pathKey)) ? minDepth + 1 : 'custom';
+}
+
+function buildGridMode(view, info) {
   const node = info.node;
   const columns = LuaParser.collectGridColumns(node);
-  const rows = LuaParser.collectGridRows(node, win.collapsed);
+  normalizeGridFilter(view, columns);
+
+  const root = document.createElement('div');
+  root.className = 'grid-mode';
+
+  const bar = document.createElement('div');
+  bar.className = 'grid-filter-bar';
+
+  const hint = document.createElement('span');
+  hint.className = 'grid-filter-hint';
+  hint.textContent = '按列筛选';
+
+  const statusEl = document.createElement('span');
+  statusEl.className = 'grid-filter-status';
+
+  const spacer = document.createElement('span');
+  spacer.className = 'grid-filter-spacer';
+
+  const clearBtn = document.createElement('button');
+  clearBtn.className = 'grid-filter-clear';
+  clearBtn.type = 'button';
+  clearBtn.textContent = '清除筛选';
+  clearBtn.title = '清除所有列筛选条件';
+
+  // 按层级折叠下拉框：存在可折叠节点时才展示
+  const foldRows = foldableRows(node);
+  const foldSelect = document.createElement('select');
+  if (foldRows.length > 0) {
+    const maxDepth = foldRows.reduce((m, row) => Math.max(m, row.depth), 0);
+    foldSelect.className = 'grid-fold-level';
+    foldSelect.title = '按层级折叠：选择展开到第几层';
+    const addOption = (value, text) => {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = text;
+      foldSelect.appendChild(opt);
+    };
+    addOption('0', '全部展开');
+    for (let level = 1; level <= maxDepth + 1; level++) {
+      addOption(String(level), '展开到第 ' + level + ' 层');
+    }
+    const currentLevel = gridFoldLevel(view, foldRows);
+    if (currentLevel === 'custom') addOption('custom', '自定义折叠');
+    foldSelect.value = String(currentLevel);
+    foldSelect.addEventListener('change', () => {
+      if (foldSelect.value === 'custom') return;
+      setGridFoldLevel(view, Number(foldSelect.value));
+    });
+  }
+
+  bar.appendChild(hint);
+  bar.appendChild(statusEl);
+  bar.appendChild(spacer);
+  if (foldRows.length > 0) bar.appendChild(foldSelect);
+  bar.appendChild(clearBtn);
+  root.appendChild(bar);
+
+  const scroll = document.createElement('div');
+  scroll.className = 'grid-scroll';
 
   const wrap = document.createElement('div');
   wrap.className = 'grid-wrap';
@@ -453,27 +627,95 @@ function buildGridMode(win, info) {
       input.addEventListener('blur', commit);
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') commit();
-        if (e.key === 'Escape') renderFloats();
+        if (e.key === 'Escape') renderPanel();
       });
     });
     hr.appendChild(th);
   }
   thead.appendChild(hr);
+
+  const filterRow = document.createElement('tr');
+  filterRow.className = 'grid-filter-row';
+  const fNum = document.createElement('th');
+  fNum.className = 'col-num filter-cell';
+  filterRow.appendChild(fNum);
+
+  const fNode = document.createElement('th');
+  fNode.className = 'filter-cell';
+  const nodeFilter = document.createElement('input');
+  nodeFilter.className = 'col-filter col-filter-node';
+  nodeFilter.type = 'text';
+  nodeFilter.spellcheck = false;
+  nodeFilter.placeholder = '筛选节点…';
+  nodeFilter.value = view.filter.node || '';
+  nodeFilter.title = '按节点键名筛选（忽略大小写）';
+  fNode.appendChild(nodeFilter);
+  filterRow.appendChild(fNode);
+
+  const columnFilters = [];
+  for (const col of columns) {
+    const id = columnFilterId(col);
+    const thF = document.createElement('th');
+    thF.className = 'filter-cell';
+    const input = document.createElement('input');
+    input.className = 'col-filter';
+    input.type = 'text';
+    input.spellcheck = false;
+    input.placeholder = '筛选…';
+    input.value = view.filter.columns[id] || '';
+    input.title = '按列「' + (col.isString ? col.key : '[' + col.key + ']') + '」筛选（忽略大小写）';
+    input.addEventListener('input', () => {
+      view.filter.columns[id] = input.value;
+      refreshGridFilter(view);
+    });
+    thF.appendChild(input);
+    filterRow.appendChild(thF);
+    columnFilters.push({ el: input, id });
+  }
+  thead.appendChild(filterRow);
   table.appendChild(thead);
 
   const tbody = document.createElement('tbody');
   table.appendChild(tbody);
   wrap.appendChild(table);
+  scroll.appendChild(wrap);
+  root.appendChild(scroll);
 
-  win._gridRef = { win, columns, rows, tbody, body: null };
-  return wrap;
+  const result = computeVisibleGridRows(view, node, columns);
+  view._gridRef = {
+    view, node, columns,
+    rows: result.rows, hitKeys: result.hitKeys, queries: result.queries,
+    filtering: result.filtering, matched: result.matched, total: result.total,
+    tbody, body: scroll, statusEl,
+  };
+  updateGridFilterStatus(view);
+
+  nodeFilter.addEventListener('input', () => {
+    view.filter.node = nodeFilter.value;
+    refreshGridFilter(view);
+  });
+  clearBtn.addEventListener('click', () => {
+    view.filter.node = '';
+    view.filter.columns = {};
+    nodeFilter.value = '';
+    for (const item of columnFilters) item.el.value = '';
+    refreshGridFilter(view);
+  });
+  scroll.addEventListener('scroll', () => {
+    view._scrollTop = scroll.scrollTop;
+    view._scrollLeft = scroll.scrollLeft;
+    renderGridRows(view);
+  }, { passive: true });
+
+  return root;
 }
 
 function buildGridRow(g, i) {
-  const win = g.win;
+  const view = g.view;
   const columns = g.columns;
   const row = g.rows[i];
   const tr = document.createElement('tr');
+  if (g.hitKeys && g.hitKeys.has(row.pathKey)) tr.className = 'row-hit';
   const tdNum = document.createElement('td');
   tdNum.className = 'row-num';
   tdNum.textContent = String(row.number);
@@ -488,17 +730,25 @@ function buildGridRow(g, i) {
 
   const hasChildTables = row.node.children.some((c) => c.type === 'table');
   if (hasChildTables) {
-    const btn = document.createElement('span');
-    btn.className = 'fold-btn';
-    const collapsed = win.collapsed.has(row.pathKey);
-    btn.textContent = collapsed ? '▸' : '▾';
-    btn.title = collapsed ? '展开' : '折叠';
-    btn.addEventListener('click', () => {
-      if (win.collapsed.has(row.pathKey)) win.collapsed.delete(row.pathKey);
-      else win.collapsed.add(row.pathKey);
-      renderFloats();
-    });
-    tdNode.appendChild(btn);
+    if (g.filtering) {
+      const staticBtn = document.createElement('span');
+      staticBtn.className = 'fold-btn static';
+      staticBtn.textContent = '▾';
+      staticBtn.title = '筛选时自动展开';
+      tdNode.appendChild(staticBtn);
+    } else {
+      const btn = document.createElement('span');
+      btn.className = 'fold-btn';
+      const collapsed = view.collapsed.has(row.pathKey);
+      btn.textContent = collapsed ? '▸' : '▾';
+      btn.title = collapsed ? '展开' : '折叠';
+      btn.addEventListener('click', () => {
+        if (view.collapsed.has(row.pathKey)) view.collapsed.delete(row.pathKey);
+        else view.collapsed.add(row.pathKey);
+        renderPanel();
+      });
+      tdNode.appendChild(btn);
+    }
   } else {
     const sp = document.createElement('span');
     sp.className = 'fold-spacer';
@@ -506,11 +756,12 @@ function buildGridRow(g, i) {
   }
 
   const isRoot = row.depth === 0;
+  const keyText = gridRowKeyText(view, row);
   const keySpan = document.createElement('span');
-  keySpan.className = 'tree-key ' + (isRoot ? 'root' : row.node.keyIsString ? 'str' : 'num');
-  keySpan.textContent = isRoot
-    ? win.path[win.path.length - 1]
-    : row.node.keyIsString ? row.node.key : '[' + row.node.key + ']';
+  const nodeQuery = g.queries && g.queries.node;
+  const keyHit = nodeQuery && keyText.toLowerCase().indexOf(nodeQuery) >= 0;
+  keySpan.className = 'tree-key ' + (isRoot ? 'root' : row.node.keyIsString ? 'str' : 'num') + (keyHit ? ' key-hit' : '');
+  keySpan.textContent = keyText;
   tdNode.appendChild(keySpan);
 
   if (!isRoot && row.node.keyStart !== undefined) {
@@ -523,11 +774,11 @@ function buildGridRow(g, i) {
       keySpan.replaceWith(input);
       input.focus();
       input.select();
-      const commit = () => renameNodeKey(row.node, row.parent, input.value);
+      const commit = () => renameNodeKey(row.node, input.value);
       input.addEventListener('blur', commit);
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') commit();
-        if (e.key === 'Escape') renderFloats();
+        if (e.key === 'Escape') renderPanel();
       });
     });
 
@@ -535,7 +786,7 @@ function buildGridRow(g, i) {
     typeBtn.className = 'key-type-btn';
     typeBtn.textContent = row.node.keyIsString ? 'Aa' : '123';
     typeBtn.title = '切换键类型（字符串 / 数字）';
-    typeBtn.addEventListener('click', () => toggleNodeKeyType(row.node, row.parent));
+    typeBtn.addEventListener('click', () => toggleNodeKeyType(row.node));
     tdNode.appendChild(typeBtn);
   }
 
@@ -580,8 +831,12 @@ function buildGridRow(g, i) {
   for (const col of columns) {
     const td = document.createElement('td');
     td.className = 'cell';
-    const child = row.node.children.find((c) => c.key === col.key && !!c.keyIsString === col.isString);
-    if (child && child.type !== 'table') td.appendChild(buildScalarCell(child, row.node));
+    const child = cellForColumn(row, col);
+    if (child) {
+      const colQuery = g.queries && g.queries.columns[columnFilterId(col)];
+      if (colQuery && cellMatchesQuery(child, colQuery)) td.classList.add('cell-hit');
+      td.appendChild(buildScalarCell(child, row.node));
+    }
     tr.appendChild(td);
   }
   return tr;
@@ -614,16 +869,33 @@ function fillGridRows(g, first, last) {
   }
 }
 
-function renderGridRows(win) {
-  const g = win._gridRef;
+function fillGridEmpty(g) {
+  const colSpan = 2 + g.columns.length;
+  g.tbody.textContent = '';
+  const tr = document.createElement('tr');
+  tr.className = 'grid-empty';
+  const td = document.createElement('td');
+  td.colSpan = colSpan;
+  td.textContent = '没有匹配的行，请调整搜索或筛选条件';
+  tr.appendChild(td);
+  g.tbody.appendChild(tr);
+}
+
+function renderGridRows(view) {
+  const g = view._gridRef;
   if (!g) return;
   const total = g.rows.length;
+  if (total === 0) {
+    if (g.filtering) fillGridEmpty(g);
+    else g.tbody.textContent = '';
+    return;
+  }
   if (total <= GRID_VIRTUALIZE_THRESHOLD) {
     fillGridRows(g, 0, total);
     return;
   }
   const body = g.body;
-  const top = win._scrollTop || 0;
+  const top = view._scrollTop || 0;
   const viewH = (body && body.clientHeight) || 400;
   let first = Math.max(0, Math.floor(top / GRID_ROW_H) - GRID_OVERSCAN);
   let last = Math.min(total, Math.ceil((top + viewH) / GRID_ROW_H) + GRID_OVERSCAN);
@@ -692,7 +964,7 @@ function commitScalar(node, input, type) {
     const v = String(input).trim();
     if (!/^[+-]?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)$/.test(v)) {
       setStatus('数字格式无效: ' + v, true);
-      renderFloats();
+      renderPanel();
       return;
     }
     if (node.raw === v) return;
@@ -704,7 +976,7 @@ function commitScalar(node, input, type) {
     const v = String(input).trim();
     if (!v) {
       setStatus('表达式引用不能为空', true);
-      renderFloats();
+      renderPanel();
       return;
     }
     if (node.raw === v) return;
@@ -716,7 +988,7 @@ function commitScalar(node, input, type) {
 }
 
 // ------------------------------- 值模式 -------------------------------
-function buildValueMode(win, info) {
+function buildValueMode(view, info) {
   const node = info.node;
   const panel = document.createElement('div');
   panel.className = 'value-panel';
@@ -728,7 +1000,7 @@ function buildValueMode(win, info) {
   nameLabel.textContent = '变量名';
   const nameVal = document.createElement('div');
   nameVal.className = 'vf-name';
-  nameVal.textContent = win.path.join('.');
+  nameVal.textContent = view.path.join('.');
   nameRow.appendChild(nameLabel);
   nameRow.appendChild(nameVal);
   panel.appendChild(nameRow);
@@ -825,35 +1097,35 @@ function convertNodeType(node, newType) {
 }
 
 // ------------------------------- 代码模式 -------------------------------
-function buildCodeMode(win, info) {
+function buildCodeMode(view, info) {
   const code = state.text.slice(info.range.start, info.range.end);
   const wrap = document.createElement('div');
   wrap.className = 'code-mode';
 
   const editor = document.createElement('div');
-  editor.className = 'float-code-wrap';
+  editor.className = 'code-wrap';
 
   // 行号列（独立于滚动区，纵向滚动时用 transform 跟随）
   const gutter = document.createElement('div');
-  gutter.className = 'float-code-gutter';
+  gutter.className = 'code-gutter';
   const gutterInner = document.createElement('div');
-  gutterInner.className = 'float-code-gutter-inner';
+  gutterInner.className = 'code-gutter-inner';
   gutter.appendChild(gutterInner);
   editor.appendChild(gutter);
 
   // 滚动区：高亮层 + 透明输入层叠加
   const scroll = document.createElement('div');
-  scroll.className = 'float-code-scroll';
+  scroll.className = 'code-scroll';
   const inner = document.createElement('div');
-  inner.className = 'float-code-inner';
+  inner.className = 'code-inner';
 
   const pre = document.createElement('pre');
-  pre.className = 'float-code-highlight';
+  pre.className = 'code-highlight';
   pre.setAttribute('aria-hidden', 'true');
   pre.innerHTML = highlightLua(code);
 
   const ta = document.createElement('textarea');
-  ta.className = 'float-code-area';
+  ta.className = 'code-area';
   ta.spellcheck = false;
   ta.wrap = 'off';
   ta.value = code;
@@ -867,7 +1139,7 @@ function buildCodeMode(win, info) {
   // 生成行号
   const lineCount = code.split('\n').length;
   let g = '';
-  for (let i = 1; i <= lineCount; i++) g += '<div class="float-code-gutter-line">' + i + '</div>';
+  for (let i = 1; i <= lineCount; i++) g += '<div class="code-gutter-line">' + i + '</div>';
   gutterInner.innerHTML = g;
 
   scroll.addEventListener('scroll', () => {
@@ -892,7 +1164,7 @@ function buildCodeMode(win, info) {
     }
   });
 
-  // 输入时立即同步源码与扩展，不重建浮窗（避免打断编辑）
+  // 输入时立即同步源码与扩展，不重建面板（避免打断编辑）
   ta.addEventListener('input', () => {
     const val = ta.value;
     if (val === curVal) return;
@@ -907,7 +1179,7 @@ function buildCodeMode(win, info) {
     pre.innerHTML = highlightLua(val);
     const lc = val.split('\n').length;
     let g = '';
-    for (let i = 1; i <= lc; i++) g += '<div class="float-code-gutter-line">' + i + '</div>';
+    for (let i = 1; i <= lc; i++) g += '<div class="code-gutter-line">' + i + '</div>';
     gutterInner.innerHTML = g;
     gutterInner.style.transform = 'translateY(' + -scroll.scrollTop + 'px)';
   });
@@ -917,7 +1189,7 @@ function buildCodeMode(win, info) {
     if (val === code) return;
     if (!val.trim()) {
       setStatus('代码内容不能为空', true);
-      renderFloats();
+      renderPanel();
       return;
     }
     if (val !== curVal) {
@@ -928,12 +1200,12 @@ function buildCodeMode(win, info) {
       curVal = val;
       sendHostEdit(gStart, gEnd, d.newText);
     }
-    setStatus('已写回代码：' + win.path.join('.'), false);
+    setStatus('已写回代码：' + view.path.join('.'), false);
     refreshForLocalEdit();
   });
 
   const hint = document.createElement('div');
-  hint.className = 'float-code-hint';
+  hint.className = 'code-hint';
   hint.textContent = '编辑实时同步到源码（偏移 ' + info.range.start + '..' + info.range.end + '）';
   wrap.appendChild(hint);
   return wrap;

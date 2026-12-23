@@ -1,8 +1,8 @@
 {
   "name": "luaview",
   "displayName": "Lua View",
-  "description": "Lua 脚本可视化视图：原生编辑器 + 侧边栏浮窗（表格 / 值 / 代码）",
-  "version": "0.0.7",
+  "description": "Lua 脚本可视化视图：原生编辑器 + 编辑器页签可视化面板（表格 / 值 / 代码）",
+  "version": "0.0.8",
   "publisher": "samoyedsun",
   "private": true,
   "engines": {
@@ -13,9 +13,6 @@
     "Visualization"
   ],
   "activationEvents": [
-    "onView:luaview.floats",
-    "onCommand:luaScriptView.actionAtCursor",
-    "onCommand:luaScriptView.visualizeAll",
     "onLanguage:lua"
   ],
   "main": "./extension.js",
@@ -32,31 +29,58 @@
     "views": {
       "luaview": [
         {
-          "type": "webview",
-          "id": "luaview.floats",
-          "name": "变量浮窗",
-          "icon": "media/icon.svg"
+          "type": "tree",
+          "id": "luaview.outline",
+          "name": "顶层声明"
         }
       ]
     },
     "commands": [
       {
         "command": "luaScriptView.actionAtCursor",
-        "title": "可视化 / 跳转到定义",
+        "title": "可视化",
         "category": "Lua 视图"
       },
       {
         "command": "luaScriptView.visualizeAll",
         "title": "可视化全部变量",
+        "category": "Lua 视图",
+        "icon": "$(preview)"
+      },
+      {
+        "command": "luaScriptView.revealDecl",
+        "title": "跳转到声明",
+        "category": "Lua 视图"
+      },
+      {
+        "command": "luaScriptView.visualizeDecl",
+        "title": "可视化该声明",
         "category": "Lua 视图"
       }
     ],
     "menus": {
-      "editor/context": [
+      "view/title": [
         {
-          "command": "luaScriptView.actionAtCursor",
-          "when": "editorLangId == lua",
+          "command": "luaScriptView.visualizeAll",
+          "when": "view == luaview.outline",
           "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "luaScriptView.visualizeDecl",
+          "when": "view == luaview.outline && viewItem == luaview.decl",
+          "group": "1_actions"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "luaScriptView.revealDecl",
+          "when": "false"
+        },
+        {
+          "command": "luaScriptView.visualizeDecl",
+          "when": "false"
         }
       ]
     }

@@ -4,83 +4,161 @@ const vscode = require('vscode');
 const path = require('path');
 const LuaParser = require('./media/parser.js');
 
-const VIEW_ID = 'luaview.floats';
+const OUTLINE_VIEW_ID = 'luaview.outline';
+const PANEL_VIEW_TYPE = 'luaview.panel';
+const OVERVIEW_KEY = '__overview__';
 
 function isLuaDocument(doc) {
   if (!doc) return false;
   return doc.languageId === 'lua' || /\.lua$/i.test(doc.uri.fsPath || doc.uri.path);
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-  }[c]));
+function baseName(doc) {
+  return path.basename(doc.uri.fsPath || doc.uri.path);
 }
 
-class LuaViewProvider {
+// 可视化面板管理器：每个声明一个编辑器页签（默认作为可复用的预览页签），
+// 「可视化全部」使用单独的概览页签；同一文档的编辑串行写回并广播到所有面板。
+class VisualizationPanelManager {
   constructor(context) {
     this.context = context;
     this.mediaRoot = vscode.Uri.file(path.join(context.extensionPath, 'media'));
-    this.document = null; // 当前跟踪的 lua 文档
-    this.webview = null;
-    this.ready = false;
-    this.pending = []; // 视图未就绪时排队的消息（openWindow / visualizeAll）
-    this.editQueue = Promise.resolve();
-    this.viewDisposables = [];
+    this.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'media', 'icon.svg'));
+    this.panels = new Map(); // key -> entry
+    this.previewEntry = null; // 当前可复用的预览页签
+    this.editQueues = new Map(); // docUri -> Promise
   }
 
-  setDocument(doc) {
-    if (doc === this.document) return;
-    this.document = doc;
-    this.postInit();
+  panelKey(docUri, suffix) {
+    return docUri + '::' + suffix;
   }
 
-  postInit() {
-    const doc = this.document;
-    this.post({
-      type: 'init',
-      text: doc ? doc.getText() : '',
-      fileName: doc ? path.basename(doc.uri.fsPath || doc.uri.path) : '',
-      isDirty: doc ? doc.isDirty : false,
+  open(doc, path) {
+    if (!doc || !Array.isArray(path) || path.length === 0) return null;
+    const docUri = doc.uri.toString();
+    const pathKey = LuaParser.pathKey(path);
+    const key = this.panelKey(docUri, pathKey);
+
+    const existing = this.panels.get(key);
+    if (existing) {
+      existing.panel.reveal(undefined, false);
+      return existing;
+    }
+
+    // 复用当前预览页签，避免连续单开时页签堆积
+    if (this.previewEntry && this.panels.get(this.previewEntry.key) === this.previewEntry) {
+      this.navigatePreview(this.previewEntry, doc, path, pathKey);
+      return this.previewEntry;
+    }
+
+    const panel = this.createPanel(path.join(' › '));
+    const entry = {
+      key,
+      panel,
+      docUri,
+      pathKey,
+      path: path.slice(),
+      kind: 'single',
+      ready: false,
+      pinned: false,
+    };
+    this.previewEntry = entry;
+    this.attach(entry);
+    return entry;
+  }
+
+  openOverview(doc) {
+    if (!doc) return null;
+    const docUri = doc.uri.toString();
+    const key = this.panelKey(docUri, OVERVIEW_KEY);
+    const existing = this.panels.get(key);
+    if (existing) {
+      existing.panel.reveal(undefined, false);
+      return existing;
+    }
+    const panel = this.createPanel('全部声明 · ' + baseName(doc));
+    const entry = {
+      key,
+      panel,
+      docUri,
+      pathKey: OVERVIEW_KEY,
+      path: [],
+      kind: 'overview',
+      ready: false,
+      pinned: true,
+    };
+    this.attach(entry);
+    return entry;
+  }
+
+  createPanel(title) {
+    const panel = vscode.window.createWebviewPanel(
+      PANEL_VIEW_TYPE,
+      title,
+      { viewColumn: vscode.ViewColumn.Beside, preserveFocus: false },
+      {
+        enableScripts: true,
+        localResourceRoots: [this.mediaRoot],
+        retainContextWhenHidden: true,
+      }
+    );
+    panel.iconPath = this.iconPath;
+    return panel;
+  }
+
+  navigatePreview(entry, doc, path, pathKey) {
+    const docUri = doc.uri.toString();
+    const newKey = this.panelKey(docUri, pathKey);
+    this.panels.delete(entry.key);
+    entry.key = newKey;
+    entry.docUri = docUri;
+    entry.pathKey = pathKey;
+    entry.path = path.slice();
+    entry.kind = 'single';
+    entry.panel.title = path.join(' › ');
+    this.panels.set(newKey, entry);
+    if (entry.ready) this.sendInit(entry);
+  }
+
+  attach(entry) {
+    const { panel, key } = entry;
+    this.panels.set(key, entry);
+    panel.webview.html = this.buildHtml(panel.webview);
+
+    panel.webview.onDidReceiveMessage((msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'ready') {
+        entry.ready = true;
+        this.sendInit(entry);
+        return;
+      }
+      if (msg.type === 'edit') {
+        this.enqueueEdit(entry, msg);
+        return;
+      }
+      if (msg.type === 'pin') {
+        entry.pinned = !!msg.pinned;
+        if (entry.pinned && this.previewEntry === entry) this.previewEntry = null;
+        if (!entry.pinned && entry.kind === 'single' && !this.previewEntry) this.previewEntry = entry;
+        panel.webview.postMessage({ type: 'pinned', pinned: entry.pinned });
+      }
+    });
+
+    panel.onDidDispose(() => {
+      if (this.panels.get(key) === entry) this.panels.delete(key);
+      if (this.panels.get(entry.key) === entry) this.panels.delete(entry.key);
+      if (this.previewEntry === entry) this.previewEntry = null;
     });
   }
 
-  post(msg) {
-    if (!msg) return;
-    if (!this.webview) {
-      if (msg.type === 'openWindow' || msg.type === 'visualizeAll') this.pending.push(msg);
-      return;
-    }
-    if (!this.ready) {
-      // ready 时会重新下发 init 并冲刷队列，init/update/saved 无需排队
-      if (msg.type !== 'init' && msg.type !== 'update' && msg.type !== 'saved') this.pending.push(msg);
-      return;
-    }
-    this.webview.postMessage(msg);
-  }
-
-  resolveWebviewView(webviewView) {
-    const webview = webviewView.webview;
-    this.disposeViewListeners();
-    this.webview = webview;
-    this.ready = false;
-
-    webview.options = {
-      enableScripts: true,
-      localResourceRoots: [this.mediaRoot],
-    };
-
+  buildHtml(webview) {
     const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
     const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'parser.js'));
-    const floatsUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'floats.js'));
+    const panelUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'panel.js'));
     const uiUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'webview.js'));
     const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'webview.css'));
 
-    webview.html = `<!DOCTYPE html>
+    return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -96,61 +174,61 @@ class LuaViewProvider {
     <span id="fileName" class="file-name"></span>
     <span id="dirtyBadge" class="dirty-badge" hidden>● 未保存</span>
     <span class="spacer"></span>
-    <button id="btnVisualizeAll" class="tb-btn" title="为所有顶层变量创建可视化窗口">可视化全部</button>
-    <span class="help" title="在编辑器中右键：定义名→可视化变量/字段；引用名→跳转到定义；空白处→可视化全部">(?)</span>
+    <span id="panelPath" class="panel-path"></span>
+    <select id="modeSelect" class="panel-mode" title="视图模式" hidden></select>
+    <button id="btnPin" class="tb-btn" hidden title="固定当前页签；固定后打开其他声明会新建页签">固定</button>
   </div>
   <div id="content">
-    <div id="emptyHint">打开 .lua 文件后，在编辑器中右键选择「可视化 / 跳转到定义」，或把光标放在变量 / 字段名上执行该命令。</div>
-    <div id="floatLayer"></div>
+    <div id="emptyHint">在编辑器或侧边栏「顶层声明」中右键选择可视化命令，即可在编辑器页签中查看声明。</div>
+    <div id="panelRoot" class="panel-single"></div>
     <div id="statusOverlay"></div>
   </div>
 </div>
 <script nonce="${nonce}" src="${scriptUri}"></script>
-<script nonce="${nonce}" src="${floatsUri}"></script>
+<script nonce="${nonce}" src="${panelUri}"></script>
 <script nonce="${nonce}" src="${uiUri}"></script>
 </body>
 </html>`;
-
-    this.viewDisposables.push(
-      webview.onDidReceiveMessage((msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'ready') {
-          this.ready = true;
-          this.postInit();
-          const queued = this.pending;
-          this.pending = [];
-          for (const m of queued) webview.postMessage(m);
-          return;
-        }
-        if (msg.type === 'edit') {
-          this.applyEdit(msg);
-        }
-      })
-    );
-
-    this.viewDisposables.push(
-      webviewView.onDidDispose(() => {
-        if (this.webview === webview) {
-          this.webview = null;
-          this.ready = false;
-        }
-        this.disposeViewListeners();
-      })
-    );
   }
 
-  disposeViewListeners() {
-    const list = this.viewDisposables;
-    this.viewDisposables = [];
-    for (const d of list) d.dispose();
+  sendInit(entry) {
+    const doc = findOpenDocument(entry.docUri);
+    if (!doc) {
+      entry.panel.dispose();
+      return;
+    }
+    entry.panel.webview.postMessage({
+      type: 'init',
+      kind: entry.kind,
+      path: entry.kind === 'overview' ? [] : entry.path,
+      text: doc.getText(),
+      fileName: baseName(doc),
+      isDirty: doc.isDirty,
+      pinned: !!entry.pinned,
+    });
   }
 
-  applyEdit(msg) {
-    const doc = this.document;
+  postToDoc(docUri, msg) {
+    for (const entry of this.panels.values()) {
+      if (entry.docUri !== docUri || !entry.ready) continue;
+      entry.panel.webview.postMessage(msg);
+    }
+  }
+
+  notifyEditFailed(entry, e) {
+    if (!entry.ready) return;
+    entry.panel.webview.postMessage({
+      type: 'editFailed',
+      message: String(e && e.message ? e.message : e),
+    });
+  }
+
+  enqueueEdit(entry, msg) {
+    const doc = findOpenDocument(entry.docUri);
     if (!doc) return;
-    const webview = this.webview;
-    // 串行应用编辑，保证顺序与 webview 端计算 diff 的顺序一致
-    this.editQueue = this.editQueue.then(async () => {
+    const uri = entry.docUri;
+    const prev = this.editQueues.get(uri) || Promise.resolve();
+    const next = prev.then(async () => {
       const text = doc.getText();
       const start = Math.max(0, Math.min(Number(msg.start) || 0, text.length));
       const end = Math.max(start, Math.min(Number(msg.end) || 0, text.length));
@@ -164,30 +242,247 @@ class LuaViewProvider {
       try {
         await vscode.workspace.applyEdit(edit);
       } catch (e) {
-        if (webview) {
-          webview.postMessage({ type: 'editFailed', message: String(e && e.message ? e.message : e) });
-        }
+        this.notifyEditFailed(entry, e);
       }
+    }).catch(() => {});
+    this.editQueues.set(uri, next);
+  }
+
+  onDocumentChanged(doc) {
+    this.postToDoc(doc.uri.toString(), {
+      type: 'update',
+      text: doc.getText(),
+      isDirty: doc.isDirty,
     });
   }
-}
 
-async function focusView() {
-  try {
-    await vscode.commands.executeCommand(VIEW_ID + '.focus');
-  } catch (e) {
-    // 聚焦失败时仍会排队消息，视图打开后再发送
+  onDocumentSaved(doc) {
+    this.postToDoc(doc.uri.toString(), { type: 'saved', isDirty: doc.isDirty });
+  }
+
+  onDocumentClosed(doc) {
+    const docUri = doc.uri.toString();
+    for (const entry of Array.from(this.panels.values())) {
+      if (entry.docUri === docUri) entry.panel.dispose();
+    }
+    this.editQueues.delete(docUri);
+  }
+
+  dispose() {
+    for (const entry of Array.from(this.panels.values())) {
+      try {
+        entry.panel.dispose();
+      } catch (e) {
+        // 忽略已销毁的面板
+      }
+    }
+    this.panels.clear();
+    this.previewEntry = null;
+    this.editQueues.clear();
   }
 }
 
-async function actionAtCursor(provider) {
+// ---------------------------------------------------------------------------
+// 顶层声明列表
+// ---------------------------------------------------------------------------
+function nodeSummary(node) {
+  if (!node) return '表达式';
+  if (node.type === 'table') return 'table · ' + node.children.length + ' 项';
+  return node.type;
+}
+
+function declSummary(decl) {
+  if (decl.kind === 'func') return 'function · ' + decl.params.length + ' 个参数';
+  return nodeSummary(decl.node);
+}
+
+function typeIcon(type) {
+  if (type === 'table') return 'symbol-struct';
+  if (type === 'string') return 'symbol-string';
+  if (type === 'number') return 'symbol-number';
+  if (type === 'boolean') return 'symbol-boolean';
+  if (type === 'nil') return 'symbol-null';
+  if (type === 'reference') return 'symbol-reference';
+  return 'symbol-variable';
+}
+
+function declIcon(decl) {
+  if (decl.kind === 'func') return 'symbol-function';
+  return typeIcon(decl.node && decl.node.type);
+}
+
+// 表节点有子项时才可展开，其余保持叶子状态
+function hasTableChildren(node) {
+  return !!(node && node.type === 'table' && node.children.length > 0);
+}
+
+function collapsibleState(node) {
+  return hasTableChildren(node)
+    ? vscode.TreeItemCollapsibleState.Collapsed
+    : vscode.TreeItemCollapsibleState.None;
+}
+
+// 字段标签沿用源码键文本（标识符裸写，数字/字符串键带方括号或引号）
+function fieldLabel(node) {
+  return LuaParser.renderKeyText(node.key, node.keyIsString);
+}
+
+// 字段的定位起点：显式键用键位置，位置参数项退回值起点
+function fieldStart(node) {
+  if (node.keyStart !== undefined) return node.keyStart;
+  if (node.type === 'table') return node.rangeStart;
+  return node.valueStart !== undefined ? node.valueStart : node.rangeStart;
+}
+
+class DeclTreeItem extends vscode.TreeItem {
+  constructor(document, decl) {
+    super(decl.name, collapsibleState(decl.node));
+    const line = document.positionAt(decl.nameStart).line + 1;
+    this.docUri = document.uri.toString();
+    this.declPath = [decl.name];
+    this.node = decl.node || null;
+    // 稳定 id 让刷新后仍保留展开状态
+    this.id = this.docUri + '::decl/' + decl.id;
+    this.description = declSummary(decl);
+    this.tooltip = decl.name + '\n' + declSummary(decl) + '\n' +
+      baseName(document) + ':' + line;
+    this.iconPath = new vscode.ThemeIcon(declIcon(decl));
+    this.contextValue = 'luaview.decl';
+    this.command = {
+      command: 'luaScriptView.revealDecl',
+      title: '跳转到声明',
+      arguments: [{ uri: this.docUri, start: decl.nameStart, end: decl.nameEnd }],
+    };
+  }
+}
+
+// 嵌套字段节点：按层级展开 / 折叠，右键同样可可视化该字段
+class FieldTreeItem extends vscode.TreeItem {
+  constructor(document, parent, index, node) {
+    super(fieldLabel(node), collapsibleState(node));
+    const start = fieldStart(node);
+    const end = node.keyEnd !== undefined ? node.keyEnd : start;
+    this.docUri = parent.docUri;
+    this.declPath = parent.declPath.concat([String(node.key)]);
+    this.node = node;
+    this.id = parent.id + '/' + index;
+    this.description = nodeSummary(node);
+    const line = document.positionAt(start).line + 1;
+    this.tooltip = fieldLabel(node) + '\n' + nodeSummary(node) + '\n' +
+      baseName(document) + ':' + line;
+    this.iconPath = new vscode.ThemeIcon(typeIcon(node.type));
+    this.contextValue = 'luaview.decl';
+    this.command = {
+      command: 'luaScriptView.revealDecl',
+      title: '跳转到声明',
+      arguments: [{ uri: this.docUri, start, end }],
+    };
+  }
+}
+
+class LuaOutlineProvider {
+  constructor() {
+    this.document = null;
+    this.items = [];
+    this.treeView = null;
+    this.changeEmitter = new vscode.EventEmitter();
+    this.onDidChangeTreeData = this.changeEmitter.event;
+  }
+
+  setDocument(document) {
+    if (document === this.document) return;
+    this.document = document;
+    this.refresh();
+  }
+
+  refresh() {
+    this.items = [];
+    if (this.document && isLuaDocument(this.document)) {
+      try {
+        const ctx = LuaParser.parseLua(this.document.getText());
+        this.items = ctx.decls.map((decl) => new DeclTreeItem(this.document, decl));
+      } catch (e) {
+        this.items = [];
+      }
+    }
+    this.changeEmitter.fire();
+    this.updateView();
+  }
+
+  updateView() {
+    if (!this.treeView) return;
+    if (!this.document) {
+      this.treeView.message = '打开一个 .lua 文件以查看顶层声明。';
+    } else if (this.items.length === 0) {
+      this.treeView.message = '当前文件没有可展示的顶层声明。';
+    } else {
+      this.treeView.message = undefined;
+    }
+  }
+
+  getTreeItem(item) {
+    return item;
+  }
+
+  getChildren(item) {
+    if (!item) return this.items;
+    if (!item.node || item.node.type !== 'table' || !this.document) return [];
+    return item.node.children.map(
+      (child, idx) => new FieldTreeItem(this.document, item, idx, child)
+    );
+  }
+
+  dispose() {
+    this.changeEmitter.dispose();
+  }
+}
+
+function findOpenDocument(uriString) {
+  return vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uriString) || null;
+}
+
+async function revealDecl(arg) {
+  if (!arg || !arg.uri) return;
+  let doc = findOpenDocument(arg.uri);
+  if (!doc) {
+    try {
+      doc = await vscode.workspace.openTextDocument(vscode.Uri.parse(arg.uri));
+    } catch (e) {
+      return;
+    }
+  }
+  const textLength = doc.getText().length;
+  const start = Math.max(0, Math.min(Number(arg.start) || 0, textLength));
+  const end = Math.max(start, Math.min(Number(arg.end) || start, textLength));
+  const range = new vscode.Range(doc.positionAt(start), doc.positionAt(end));
+  const editor = await vscode.window.showTextDocument(doc, {
+    preview: false,
+    preserveFocus: false,
+    selection: range,
+  });
+  editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+}
+
+async function visualizeDecl(panels, item) {
+  if (!item || !Array.isArray(item.declPath)) return;
+  let doc = findOpenDocument(item.docUri);
+  if (!doc) {
+    try {
+      doc = await vscode.workspace.openTextDocument(vscode.Uri.parse(item.docUri));
+    } catch (e) {
+      return;
+    }
+  }
+  panels.open(doc, item.declPath);
+}
+
+async function actionAtCursor(panels) {
   const editor = vscode.window.activeTextEditor;
   if (!editor || !isLuaDocument(editor.document)) {
     vscode.window.showInformationMessage('请在 .lua 编辑器中把光标放在变量 / 字段名上再执行该命令。');
     return;
   }
   const doc = editor.document;
-  provider.setDocument(doc);
 
   const ctx = LuaParser.parseLua(doc.getText());
   const offset = doc.offsetAt(editor.selection.active);
@@ -195,8 +490,7 @@ async function actionAtCursor(provider) {
 
   if (r.kind === 'FieldDef' || r.kind === 'TopLevelDef') {
     const targetPath = r.kind === 'FieldDef' ? r.fieldPath : [r.name];
-    await focusView();
-    provider.post({ type: 'openWindow', path: targetPath });
+    panels.open(doc, targetPath);
     return;
   }
 
@@ -206,60 +500,77 @@ async function actionAtCursor(provider) {
   }
 
   if (r.kind === 'Reference') {
-    if (r.hasDefinition && r.defPos >= 0) {
-      const pos = doc.positionAt(r.defPos);
-      editor.selection = new vscode.Selection(pos, pos);
-      editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-      vscode.window.setStatusBarMessage('已跳转到定义：' + r.defLabel, 3000);
-    } else {
-      vscode.window.showInformationMessage('未找到定义：' + r.name);
-    }
+    vscode.window.showInformationMessage('该标识符是引用，请在定义名上执行可视化：' + r.name);
     return;
   }
 
   // 空白处 / 非标识符：可视化全部
-  await visualizeAll(provider);
+  await visualizeAll(panels);
 }
 
-async function visualizeAll(provider) {
+async function visualizeAll(panels) {
   const editor = vscode.window.activeTextEditor;
-  if (editor && isLuaDocument(editor.document)) provider.setDocument(editor.document);
-  if (!provider.document) {
+  if (!editor || !isLuaDocument(editor.document)) {
     vscode.window.showInformationMessage('请先打开一个 .lua 文件。');
     return;
   }
-  await focusView();
-  provider.post({ type: 'visualizeAll' });
+  panels.openOverview(editor.document);
 }
 
 function activate(context) {
-  const provider = new LuaViewProvider(context);
+  const panels = new VisualizationPanelManager(context);
+  const outlineProvider = new LuaOutlineProvider();
+  const outlineView = vscode.window.createTreeView(OUTLINE_VIEW_ID, {
+    treeDataProvider: outlineProvider,
+  });
+  outlineProvider.treeView = outlineView;
 
   const active = vscode.window.activeTextEditor;
-  if (active && isLuaDocument(active.document)) provider.document = active.document;
+  const activeLua = active && isLuaDocument(active.document) ? active.document : null;
+  outlineProvider.document = activeLua;
+  outlineProvider.refresh();
+
+  let outlineTimer = null;
+  const scheduleOutlineRefresh = () => {
+    if (outlineTimer) clearTimeout(outlineTimer);
+    outlineTimer = setTimeout(() => {
+      outlineTimer = null;
+      outlineProvider.refresh();
+    }, 200);
+  };
 
   context.subscriptions.push(
-    vscode.window.registerWebviewViewProvider(VIEW_ID, provider, {
-      webviewOptions: { retainContextWhenHidden: true },
-    }),
+    outlineView,
+    outlineProvider,
+    panels,
+    {
+      dispose() {
+        if (outlineTimer) clearTimeout(outlineTimer);
+      },
+    },
     vscode.window.onDidChangeActiveTextEditor((editor) => {
-      if (editor && isLuaDocument(editor.document)) provider.setDocument(editor.document);
+      const doc = editor && isLuaDocument(editor.document) ? editor.document : null;
+      outlineProvider.setDocument(doc);
     }),
     vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document !== provider.document) return;
-      provider.post({ type: 'update', text: e.document.getText(), isDirty: e.document.isDirty });
+      if (e.document === outlineProvider.document) scheduleOutlineRefresh();
+      panels.onDocumentChanged(e.document);
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
-      if (doc !== provider.document) return;
-      provider.post({ type: 'saved', isDirty: doc.isDirty });
+      if (doc === outlineProvider.document) scheduleOutlineRefresh();
+      panels.onDocumentSaved(doc);
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
-      if (doc !== provider.document) return;
-      const ed = vscode.window.activeTextEditor;
-      provider.setDocument(ed && isLuaDocument(ed.document) ? ed.document : null);
+      panels.onDocumentClosed(doc);
+      if (doc === outlineProvider.document) {
+        const ed = vscode.window.activeTextEditor;
+        outlineProvider.setDocument(ed && isLuaDocument(ed.document) ? ed.document : null);
+      }
     }),
-    vscode.commands.registerCommand('luaScriptView.actionAtCursor', () => actionAtCursor(provider)),
-    vscode.commands.registerCommand('luaScriptView.visualizeAll', () => visualizeAll(provider))
+    vscode.commands.registerCommand('luaScriptView.actionAtCursor', () => actionAtCursor(panels)),
+    vscode.commands.registerCommand('luaScriptView.visualizeAll', () => visualizeAll(panels)),
+    vscode.commands.registerCommand('luaScriptView.revealDecl', revealDecl),
+    vscode.commands.registerCommand('luaScriptView.visualizeDecl', (item) => visualizeDecl(panels, item))
   );
 }
 

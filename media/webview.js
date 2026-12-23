@@ -18,9 +18,11 @@ const state = {
   text: '',
   fileName: '',
   isDirty: false,
-  windows: [],
+  panelKind: 'single',
+  rootPath: [],
+  views: [],
+  pinned: false,
   seq: 0,
-  zTop: 10,
   pendingEdits: 0,
   clipboard: null,
 };
@@ -28,14 +30,16 @@ const state = {
 const els = {
   fileName: document.getElementById('fileName'),
   dirtyBadge: document.getElementById('dirtyBadge'),
-  btnVisualizeAll: document.getElementById('btnVisualizeAll'),
+  panelPath: document.getElementById('panelPath'),
+  modeSelect: document.getElementById('modeSelect'),
+  btnPin: document.getElementById('btnPin'),
   emptyHint: document.getElementById('emptyHint'),
-  floatLayer: document.getElementById('floatLayer'),
+  panelRoot: document.getElementById('panelRoot'),
   statusOverlay: document.getElementById('statusOverlay'),
 };
 
 // ---------------------------------------------------------------------------
-// 代码高亮（浮窗代码模式使用）
+// 代码高亮（代码模式使用）
 // ---------------------------------------------------------------------------
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -135,7 +139,7 @@ function highlightLua(src) {
 }
 
 // ---------------------------------------------------------------------------
-// 源码同步与浮窗刷新
+// 源码同步与面板刷新
 // ---------------------------------------------------------------------------
 function computeDiff(oldText, newText) {
   let p = 0;
@@ -149,7 +153,7 @@ function computeDiff(oldText, newText) {
 
 function refresh() {
   ctx = LuaParser.parseLua(state.text);
-  renderFloats();
+  renderPanel();
   updateToolbar();
 }
 
@@ -158,11 +162,23 @@ function updateToolbar() {
   els.fileName.title = state.fileName || '';
   els.dirtyBadge.hidden = !state.isDirty;
   if (els.emptyHint) els.emptyHint.hidden = !!state.fileName;
+  updatePinButton();
+}
+
+function updatePinButton() {
+  if (!els.btnPin) return;
+  const show = !!state.fileName && state.panelKind === 'single';
+  els.btnPin.hidden = !show;
+  els.btnPin.textContent = state.pinned ? '已固定' : '固定';
+  els.btnPin.classList.toggle('active', state.pinned);
+  els.btnPin.title = state.pinned
+    ? '当前页签已固定；再次点击恢复为可复用的预览页签'
+    : '固定当前页签；固定后打开其他声明会新建页签';
 }
 
 function refreshForLocalEdit() {
   ctx = LuaParser.parseLua(state.text);
-  renderFloats();
+  renderPanel();
   updateToolbar();
 }
 
@@ -195,9 +211,13 @@ function setStatus(msg, isError) {
 }
 
 // ---------------------------------------------------------------------------
-// 事件绑定与宿主消息
+// 宿主消息
 // ---------------------------------------------------------------------------
-els.btnVisualizeAll.addEventListener('click', () => visualizeAll());
+if (els.btnPin) {
+  els.btnPin.addEventListener('click', () => {
+    vscodeApi.postMessage({ type: 'pin', pinned: !state.pinned });
+  });
+}
 
 window.addEventListener('message', (event) => {
   const msg = event.data;
@@ -207,10 +227,19 @@ window.addEventListener('message', (event) => {
     state.text = typeof msg.text === 'string' ? msg.text : '';
     state.fileName = msg.fileName || '';
     state.isDirty = !!msg.isDirty;
-    state.windows = [];
+    state.panelKind = msg.kind === 'overview' ? 'overview' : 'single';
+    state.rootPath = Array.isArray(msg.path) ? msg.path.slice() : [];
+    state.views = [];
+    state.pinned = !!msg.pinned;
     state.pendingEdits = 0;
     state.clipboard = null;
     refresh();
+    return;
+  }
+
+  if (msg.type === 'pinned') {
+    state.pinned = !!msg.pinned;
+    updatePinButton();
     return;
   }
 
@@ -229,18 +258,6 @@ window.addEventListener('message', (event) => {
     } else {
       updateToolbar();
     }
-    return;
-  }
-
-  if (msg.type === 'openWindow') {
-    if (Array.isArray(msg.path) && msg.path.length > 0) {
-      openWindow(msg.path, msg.mode);
-    }
-    return;
-  }
-
-  if (msg.type === 'visualizeAll') {
-    visualizeAll();
     return;
   }
 

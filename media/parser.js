@@ -892,11 +892,9 @@
   function parseLua(text) {
     const tokens = tokenize(text);
     const code = tokens.filter((t) => t.type !== 'comment');
-    const ctx = { text: String(text || ''), tokens, code };
+    const ctx = { text: String(text || ''), code };
     computeStructure(ctx);
     ctx.decls = parseDeclarations(ctx);
-    ctx.codeIndexOf = new Map();
-    ctx.code.forEach((t, idx) => ctx.codeIndexOf.set(t.start, idx));
     return ctx;
   }
 
@@ -1230,30 +1228,13 @@
     return rows;
   }
 
-  // level: 根表为 1，嵌套一层 +1
-  function collectTableInfos(root) {
-    const infos = [];
-    (function visit(node, level, path) {
-      if (!node || node.type !== 'table') return;
-      const hasTableChild = node.children.some((c) => c.type === 'table');
-      infos.push({ pathKey: pathKey(path), path, level, hasTableChild });
-      for (const ch of node.children) {
-        if (ch.type === 'table') visit(ch, level + 1, path.concat([ch.key]));
-      }
-    })(root, 1, []);
-    return infos;
-  }
-
   return {
-    tokenize,
     parseLua,
     analyzeIdentifier,
     findDecl,
-    findNodeByKeys,
     resolveFieldPath,
     collectGridColumns,
     collectGridRows,
-    collectTableInfos,
     pathKey,
     decodeLuaString,
     encodeLuaString,

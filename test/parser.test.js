@@ -173,11 +173,6 @@ const collapsed = new Set([P.pathKey(['deep'])]);
 const rows2 = P.collectGridRows(cfg.node, collapsed);
 assert.deepStrictEqual(rows2.map((x) => x.path.join('.')), ['', 'nested', 'items', 'deep']);
 
-const infos = P.collectTableInfos(cfg.node);
-const deepInfo = infos.find((i) => i.path.join('.') === 'deep');
-assert.deepStrictEqual(deepInfo.level, 2);
-assert.deepStrictEqual(infos.find((i) => i.path.length === 0).level, 1);
-
 // 7) 网格结构编辑辅助函数
 assert.deepStrictEqual(P.addChildKey(cfg.node), { key: '10', keyIsString: false });
 const itemsNode = cfg.node.children.find((c) => c.key === 'items');
