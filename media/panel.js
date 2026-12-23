@@ -2,7 +2,7 @@
 
 // 编辑器面板可视化：单声明面板 / 全部声明概览面板（依赖 webview.js 中的全局 state、ctx、els、postEdit）
 
-const MODE_LABELS = { table: '表格', value: '值', code: '代码', lint: '体检' };
+const MODE_LABELS = { table: 'Table', value: 'Value', code: 'Code', lint: 'Lint' };
 
 function isFuncDecl(decl) {
   return !!decl && decl.kind === 'func';
@@ -29,6 +29,8 @@ function createView(path, mode) {
     mode: mode || null,
     collapsed: new Set(),
     filter: { node: '', columns: {} },
+    columnWidths: {},
+    nodeColumnWidth: null,
   };
   const modes = nodeModes(node, resolved ? resolved.decl : null);
   if (!view.mode || modes.indexOf(view.mode) < 0) view.mode = defaultMode(node, resolved ? resolved.decl : null);
@@ -101,10 +103,10 @@ function windowInfo(view) {
 function buildMissing(view) {
   const miss = document.createElement('div');
   miss.className = 'view-missing';
-  miss.textContent = '声明或字段已不存在：' + view.path.join('.');
+  miss.textContent = 'Declaration or field no longer exists: ' + view.path.join('.');
   const sub = document.createElement('div');
   sub.className = 'sub';
-  sub.textContent = '源码中已找不到对应定义，面板暂时无法渲染；恢复定义后会自动重新出现。';
+  sub.textContent = 'The matching definition can no longer be found in the source, so this panel cannot be rendered temporarily. It will reappear automatically once the definition is restored.';
   miss.appendChild(sub);
   return miss;
 }
@@ -112,7 +114,7 @@ function buildMissing(view) {
 function buildModeSelect(view, info, cls) {
   const select = document.createElement('select');
   select.className = cls;
-  select.title = '视图模式';
+  select.title = 'View Mode';
   const modes = info ? nodeModes(info.node, info.decl) : [view.mode];
   for (const m of modes) {
     const opt = document.createElement('option');
@@ -141,7 +143,7 @@ function buildViewBody(view, info) {
   } else if (view.mode === 'table' && info.node && info.node.type === 'table') {
     body.classList.add('table-mode');
     body.appendChild(buildGridMode(view, info));
-    renderGridRows(view);
+    renderGridRows(view, true);
   } else if (view.mode === 'value') {
     body.appendChild(buildValueMode(view, info));
   } else {
@@ -167,15 +169,17 @@ function buildOverviewSection(view) {
   const kind = document.createElement('span');
   kind.className = 'view-kind';
   if (!info) {
-    kind.textContent = '已失效';
+    kind.textContent = 'Unavailable';
   } else if (info.decl.kind === 'func') {
     const count = LuaLint.analyzeFunction(ctx, info.decl).length;
-    kind.textContent = 'function · ' + info.decl.params.length + ' 个参数' +
-      (count ? ' · 建议 ' + count : ' · 体检通过');
+    const paramN = info.decl.params.length;
+    kind.textContent = 'function · ' + paramN + (paramN === 1 ? ' param' : ' params') +
+      (count ? ' · ' + count + (count === 1 ? ' suggestion' : ' suggestions') : ' · lint passed');
   } else if (!info.node) {
-    kind.textContent = '表达式';
+    kind.textContent = 'Expression';
   } else if (info.node.type === 'table') {
-    kind.textContent = 'table · ' + info.node.children.length + ' 项';
+    const itemN = info.node.children.length;
+    kind.textContent = 'table · ' + itemN + (itemN === 1 ? ' item' : ' items');
   } else {
     kind.textContent = info.node.type;
   }
@@ -245,8 +249,8 @@ function updateModeSelect() {
 function updatePanelChrome() {
   if (els.panelPath) {
     if (state.panelKind === 'overview') {
-      els.panelPath.textContent = '全部声明';
-      els.panelPath.title = '当前文件所有顶层声明的可视化概览';
+      els.panelPath.textContent = 'All Declarations';
+      els.panelPath.title = 'Visual overview of all top-level declarations in the current file';
     } else {
       els.panelPath.textContent = state.rootPath.join(' › ');
       els.panelPath.title = state.rootPath.join('.');
@@ -333,15 +337,15 @@ function renameNodeKey(node, newKey) {
   newKey = String(newKey).trim();
   if (!newKey || newKey === node.key) { renderPanel(); return; }
   const keyIsString = node.keyIsString || !LuaParser.isLuaNumber(newKey);
-  postEdit(node.keyStart, node.keyEnd, LuaParser.renderKeyText(newKey, keyIsString), '已重命名键名: ' + newKey);
+  postEdit(node.keyStart, node.keyEnd, LuaParser.renderKeyText(newKey, keyIsString), 'Renamed key: ' + newKey);
 }
 
 function toggleNodeKeyType(node) {
-  postEdit(node.keyStart, node.keyEnd, LuaParser.renderKeyText(node.key, !node.keyIsString), '已切换键类型');
+  postEdit(node.keyStart, node.keyEnd, LuaParser.renderKeyText(node.key, !node.keyIsString), 'Toggled key type');
 }
 
 function deleteNode(node, parent) {
-  deleteEntry(parent, node, '已删除节点');
+  deleteEntry(parent, node, 'Deleted node');
 }
 
 function addChild(node) {
@@ -350,7 +354,7 @@ function addChild(node) {
     type: 'string', key: spec.key, keyIsString: spec.keyIsString,
     value: '', raw: '""', valueStart: -1, valueEnd: -1, keyStart: 0, keyEnd: 0,
   };
-  insertEntry(node, child, '已添加子节点: ' + spec.key);
+  insertEntry(node, child, 'Added child node: ' + spec.key);
 }
 
 function copyNode(node) {
@@ -363,7 +367,7 @@ function copyNode(node) {
     clip._keyEnd = node.keyEnd - node.entryStart;
   }
   state.clipboard = clip;
-  setStatus('已复制节点: ' + node.key, false);
+  setStatus('Copied node: ' + node.key, false);
 }
 
 // 粘贴时若键名冲突，只在原始文本中替换键的部分，其余字符保持不变
@@ -374,7 +378,7 @@ function patchClipboardKey(clip, spec) {
 }
 
 function pasteNode(node) {
-  if (!state.clipboard) { setStatus('剪贴板为空，请先复制节点', true); return; }
+  if (!state.clipboard) { setStatus('Clipboard is empty; copy a node first', true); return; }
   const child = LuaParser.cloneNode(state.clipboard);
   let text = child._src;
   if (child.keyStart !== undefined) {
@@ -387,11 +391,11 @@ function pasteNode(node) {
     child.key = spec.key;
     child.keyIsString = spec.keyIsString;
   }
-  insertEntry(node, child, '已粘贴节点', text);
+  insertEntry(node, child, 'Pasted node', text);
 }
 
 function deleteField(child, parent) {
-  deleteEntry(parent, child, '已删除字段');
+  deleteEntry(parent, child, 'Deleted field');
 }
 
 function renameColumn(root, colKey, colIsString, newKey) {
@@ -400,12 +404,20 @@ function renameColumn(root, colKey, colIsString, newKey) {
   const nodes = LuaParser.collectScalarKeyNodes(root).filter((n) => n.keyIsString === colIsString && n.key === colKey);
   if (nodes.length === 0) return;
   applyEdits(nodes.map((n) => ({ start: n.keyStart, end: n.keyEnd, newText: LuaParser.renderKeyText(newKey, colIsString) })),
-    '已重命名字段: ' + newKey);
+    'Renamed field: ' + newKey);
 }
 
 const GRID_VIRTUALIZE_THRESHOLD = 200;
 const GRID_OVERSCAN = 12;
 const GRID_ROW_H = 30; // 与 webview.css 中 table.grid td 的高度保持一致
+const GRID_NUM_COL_W = 42;
+const GRID_NODE_COL_W = 285;
+const GRID_NODE_COL_MIN_W = 150;
+const GRID_NODE_COL_AUTO_MAX_W = 620;
+const GRID_NODE_COL_MAX_W = 760;
+const GRID_FIELD_COL_DEFAULT_W = 168;
+const GRID_FIELD_COL_MIN_W = 112;
+const GRID_FIELD_COL_MAX_W = 520;
 
 function columnFilterId(col) {
   return (col.isString ? 's:' : 'n:') + String(col.key);
@@ -485,8 +497,8 @@ function updateGridFilterStatus(view) {
   const g = view._gridRef;
   if (!g || !g.statusEl) return;
   g.statusEl.textContent = g.filtering
-    ? '匹配 ' + g.matched + ' 行 · 显示 ' + g.rows.length + ' / ' + g.total
-    : '共 ' + g.total + ' 行';
+    ? g.matched + (g.matched === 1 ? ' match' : ' matches') + ' · showing ' + g.rows.length + ' / ' + g.total
+    : g.total + (g.total === 1 ? ' row' : ' rows');
 }
 
 function refreshGridFilter(view) {
@@ -505,7 +517,7 @@ function refreshGridFilter(view) {
     g.body.scrollTop = 0;
     g.body.scrollLeft = 0;
   }
-  renderGridRows(view);
+  renderGridRows(view, true);
   updateGridFilterStatus(view);
 }
 
@@ -538,10 +550,307 @@ function gridFoldLevel(view, rows) {
   return expected.every((row) => view.collapsed.has(row.pathKey)) ? minDepth + 1 : 'custom';
 }
 
+function clampFieldColumnWidth(width) {
+  if (width === null || width === undefined) return GRID_FIELD_COL_DEFAULT_W;
+  const n = Number(width);
+  if (!Number.isFinite(n)) return GRID_FIELD_COL_DEFAULT_W;
+  return Math.max(GRID_FIELD_COL_MIN_W, Math.min(GRID_FIELD_COL_MAX_W, Math.round(n)));
+}
+
+function getFieldColumnWidth(view, id) {
+  return clampFieldColumnWidth(view.columnWidths && view.columnWidths[id]);
+}
+
+function clampManualNodeColumnWidth(width) {
+  if (width === null || width === undefined || width === '') return null;
+  const n = Number(width);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(GRID_NODE_COL_MIN_W, Math.min(GRID_NODE_COL_MAX_W, Math.round(n)));
+}
+
+function clampAutoNodeColumnWidth(width) {
+  const n = Number(width);
+  const safe = Number.isFinite(n) ? n : GRID_NODE_COL_W;
+  return Math.max(GRID_NODE_COL_MIN_W, Math.min(GRID_NODE_COL_AUTO_MAX_W, Math.round(safe)));
+}
+
+function getNodeColumnWidth(view, g) {
+  const manual = clampManualNodeColumnWidth(view.nodeColumnWidth);
+  if (manual !== null) return manual;
+  return clampAutoNodeColumnWidth(g && g.nodeAutoWidth);
+}
+
+function syncGridTableWidth(table) {
+  const colNum = table.querySelector('col.col-num-col');
+  const colNode = table.querySelector('col.col-node-col');
+  let width = Number.parseFloat(colNum && colNum.style.width) || GRID_NUM_COL_W;
+  width += Number.parseFloat(colNode && colNode.style.width) || GRID_NODE_COL_W;
+  table.querySelectorAll('col.col-field-col').forEach((colEl) => {
+    width += Number.parseFloat(colEl.style.width) || GRID_FIELD_COL_DEFAULT_W;
+  });
+  table.style.width = width + 'px';
+}
+
+let nodeColumnMetrics = null;
+let nodeTextCanvas = null;
+
+function outerElementWidth(el) {
+  const rect = el.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  return rect.width
+    + Number.parseFloat(style.marginLeft || 0)
+    + Number.parseFloat(style.marginRight || 0);
+}
+
+function canvasFontFromElement(el, weight) {
+  const style = getComputedStyle(el);
+  return (weight || style.fontWeight) + ' ' + style.fontSize + ' ' + style.fontFamily;
+}
+
+// 用真实 DOM 校准按钮、缩进槽和内边距；逐行文本宽度交给 canvas，避免大数据量时反复触发布局
+function getNodeColumnMetrics() {
+  if (nodeColumnMetrics) return nodeColumnMetrics;
+
+  const probe = document.createElement('table');
+  probe.className = 'grid node-width-probe';
+  const tbody = document.createElement('tbody');
+  const tr = document.createElement('tr');
+  const td = document.createElement('td');
+  td.className = 'node-cell';
+
+  const indent = document.createElement('span');
+  indent.style.display = 'inline-block';
+  indent.style.width = '0px';
+  const fold = document.createElement('span');
+  fold.className = 'fold-spacer';
+  const key = document.createElement('span');
+  key.className = 'tree-key root';
+  key.textContent = 'Mg';
+  const typeBtn = document.createElement('button');
+  typeBtn.className = 'key-type-btn';
+  typeBtn.textContent = 'Aa';
+  const count = document.createElement('span');
+  count.className = 'tree-count';
+  count.textContent = '{999}';
+  const addBtn = document.createElement('button');
+  addBtn.className = 'node-btn';
+  addBtn.textContent = '+';
+  const copyBtn = document.createElement('button');
+  copyBtn.className = 'node-btn';
+  copyBtn.textContent = 'Copy';
+  const pasteBtn = document.createElement('button');
+  pasteBtn.className = 'node-btn';
+  pasteBtn.textContent = 'Paste';
+  const deleteBtn = document.createElement('button');
+  deleteBtn.className = 'node-btn danger';
+  deleteBtn.textContent = 'x';
+
+  td.append(indent, fold, key, typeBtn, count, addBtn, copyBtn, pasteBtn, deleteBtn);
+  tr.appendChild(td);
+  tbody.appendChild(tr);
+  probe.appendChild(tbody);
+  document.body.appendChild(probe);
+
+  const cellStyle = getComputedStyle(td);
+  const keyRootFont = canvasFontFromElement(key, '600');
+  key.className = 'tree-key str';
+  const keyFont = canvasFontFromElement(key, '400');
+  const countFont = canvasFontFromElement(count, '400');
+  const typeStringWidth = outerElementWidth(typeBtn);
+  typeBtn.textContent = '123';
+  const typeNumberWidth = outerElementWidth(typeBtn);
+
+  nodeColumnMetrics = {
+    cellExtra: Number.parseFloat(cellStyle.paddingLeft || 0)
+      + Number.parseFloat(cellStyle.paddingRight || 0)
+      + (Number.parseFloat(cellStyle.borderRightWidth || 0) || 1),
+    foldWidth: outerElementWidth(fold),
+    keyRootFont,
+    keyFont,
+    typeStringWidth,
+    typeNumberWidth,
+    countMargin: Number.parseFloat(getComputedStyle(count).marginLeft || 0),
+    countFont,
+    addWidth: outerElementWidth(addBtn),
+    copyWidth: outerElementWidth(copyBtn),
+    pasteWidth: outerElementWidth(pasteBtn),
+    deleteWidth: outerElementWidth(deleteBtn),
+  };
+
+  probe.remove();
+  return nodeColumnMetrics;
+}
+
+function applyNodeColumnWidth(view) {
+  const g = view._gridRef;
+  if (!g || !g.colNode) return;
+  const width = getNodeColumnWidth(view, g);
+  g.colNode.style.width = width + 'px';
+  if (g.nodeResizer) {
+    g.nodeResizer.setAttribute('aria-valuenow', String(width));
+    g.nodeResizer.setAttribute(
+      'aria-valuetext',
+      String(width) + (clampManualNodeColumnWidth(view.nodeColumnWidth) === null ? ' pixels, auto fitted' : ' pixels, manual')
+    );
+  }
+  syncGridTableWidth(g.table);
+}
+
+function measureNodeAutoWidth(view) {
+  const g = view._gridRef;
+  if (!g) return GRID_NODE_COL_W;
+  if (clampManualNodeColumnWidth(view.nodeColumnWidth) !== null) {
+    applyNodeColumnWidth(view);
+    return getNodeColumnWidth(view, g);
+  }
+
+  const metrics = getNodeColumnMetrics();
+  if (!nodeTextCanvas) nodeTextCanvas = document.createElement('canvas');
+  const ctx = nodeTextCanvas.getContext('2d');
+  const nodeQuery = g.queries && g.queries.node;
+  let maxWidth = GRID_NODE_COL_MIN_W;
+
+  for (const row of g.rows) {
+    const isRoot = row.depth === 0;
+    const keyText = gridRowKeyText(view, row);
+    const keyHit = !!(nodeQuery && keyText.toLowerCase().indexOf(nodeQuery) >= 0);
+    let width = metrics.cellExtra + row.depth * 14 + metrics.foldWidth;
+
+    ctx.font = isRoot ? metrics.keyRootFont : metrics.keyFont;
+    width += ctx.measureText(keyText).width;
+
+    const showType = !isRoot && row.node.keyStart !== undefined;
+    if (showType) width += row.node.keyIsString ? metrics.typeStringWidth : metrics.typeNumberWidth;
+
+    if (row.node.children.length > 0) {
+      width += metrics.countMargin;
+      ctx.font = metrics.countFont;
+      width += ctx.measureText('{' + row.node.children.length + '}').width;
+    }
+
+    width += metrics.addWidth + metrics.copyWidth + metrics.pasteWidth;
+    if (!isRoot) width += metrics.deleteWidth;
+    if (keyHit) width += 4;
+
+    maxWidth = Math.max(maxWidth, Math.ceil(width) + 2);
+  }
+
+  g.nodeAutoWidth = clampAutoNodeColumnWidth(maxWidth);
+  applyNodeColumnWidth(view);
+  return g.nodeAutoWidth;
+}
+
+function setupNodeColumnResize(table, handle, colEl, view) {
+  const applyWidth = (width) => {
+    colEl.style.width = width + 'px';
+    handle.setAttribute('aria-valuenow', String(width));
+    handle.setAttribute('aria-valuetext', String(width) + ' pixels, manual');
+    syncGridTableWidth(table);
+  };
+  const currentWidth = () => Number.parseFloat(colEl.style.width)
+    || getNodeColumnWidth(view, view._gridRef);
+
+  handle.setAttribute('aria-valuemin', String(GRID_NODE_COL_MIN_W));
+  handle.setAttribute('aria-valuemax', String(GRID_NODE_COL_MAX_W));
+  handle.setAttribute('aria-valuenow', String(currentWidth()));
+
+  handle.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = currentWidth();
+    document.body.classList.add('grid-col-resizing');
+
+    const onMove = (ev) => {
+      const width = clampManualNodeColumnWidth(startWidth + ev.clientX - startX);
+      view.nodeColumnWidth = width;
+      applyWidth(width);
+    };
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      document.body.classList.remove('grid-col-resizing');
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  });
+
+  handle.addEventListener('click', (e) => e.stopPropagation());
+  handle.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    view.nodeColumnWidth = null;
+    measureNodeAutoWidth(view);
+  });
+
+  handle.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const delta = e.key === 'ArrowRight' ? 12 : -12;
+    const width = clampManualNodeColumnWidth(currentWidth() + delta);
+    view.nodeColumnWidth = width;
+    applyWidth(width);
+  });
+}
+
+function setupFieldColumnResize(table, handle, colEl, view, id) {
+  const applyWidth = (width) => {
+    colEl.style.width = width + 'px';
+    handle.setAttribute('aria-valuenow', String(width));
+    syncGridTableWidth(table);
+  };
+
+  handle.setAttribute('aria-valuemin', String(GRID_FIELD_COL_MIN_W));
+  handle.setAttribute('aria-valuemax', String(GRID_FIELD_COL_MAX_W));
+  handle.setAttribute('aria-valuenow', String(getFieldColumnWidth(view, id)));
+
+  handle.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = getFieldColumnWidth(view, id);
+    document.body.classList.add('grid-col-resizing');
+
+    const onMove = (ev) => {
+      const width = clampFieldColumnWidth(startWidth + ev.clientX - startX);
+      view.columnWidths[id] = width;
+      applyWidth(width);
+    };
+    const onUp = () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      document.body.classList.remove('grid-col-resizing');
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  });
+
+  handle.addEventListener('click', (e) => e.stopPropagation());
+  handle.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    delete view.columnWidths[id];
+    applyWidth(GRID_FIELD_COL_DEFAULT_W);
+  });
+
+  handle.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const delta = e.key === 'ArrowRight' ? 12 : -12;
+    const width = clampFieldColumnWidth(getFieldColumnWidth(view, id) + delta);
+    view.columnWidths[id] = width;
+    applyWidth(width);
+  });
+}
+
 function buildGridMode(view, info) {
   const node = info.node;
   const columns = LuaParser.collectGridColumns(node);
   normalizeGridFilter(view, columns);
+  if (!view.columnWidths || typeof view.columnWidths !== 'object') view.columnWidths = {};
+  if (view.nodeColumnWidth !== null && clampManualNodeColumnWidth(view.nodeColumnWidth) === null) {
+    view.nodeColumnWidth = null;
+  }
 
   const root = document.createElement('div');
   root.className = 'grid-mode';
@@ -551,7 +860,7 @@ function buildGridMode(view, info) {
 
   const hint = document.createElement('span');
   hint.className = 'grid-filter-hint';
-  hint.textContent = '按列筛选';
+  hint.textContent = 'Column filters';
 
   const statusEl = document.createElement('span');
   statusEl.className = 'grid-filter-status';
@@ -562,8 +871,8 @@ function buildGridMode(view, info) {
   const clearBtn = document.createElement('button');
   clearBtn.className = 'grid-filter-clear';
   clearBtn.type = 'button';
-  clearBtn.textContent = '清除筛选';
-  clearBtn.title = '清除所有列筛选条件';
+  clearBtn.textContent = 'Clear';
+  clearBtn.title = 'Clear all column filters';
 
   // 按层级折叠下拉框：存在可折叠节点时才展示
   const foldRows = foldableRows(node);
@@ -571,19 +880,19 @@ function buildGridMode(view, info) {
   if (foldRows.length > 0) {
     const maxDepth = foldRows.reduce((m, row) => Math.max(m, row.depth), 0);
     foldSelect.className = 'grid-fold-level';
-    foldSelect.title = '按层级折叠：选择展开到第几层';
+    foldSelect.title = 'Fold by level: choose how many levels to expand';
     const addOption = (value, text) => {
       const opt = document.createElement('option');
       opt.value = value;
       opt.textContent = text;
       foldSelect.appendChild(opt);
     };
-    addOption('0', '全部展开');
+    addOption('0', 'Expand all');
     for (let level = 1; level <= maxDepth + 1; level++) {
-      addOption(String(level), '展开到第 ' + level + ' 层');
+      addOption(String(level), 'Expand to level ' + level);
     }
     const currentLevel = gridFoldLevel(view, foldRows);
-    if (currentLevel === 'custom') addOption('custom', '自定义折叠');
+    if (currentLevel === 'custom') addOption('custom', 'Custom fold');
     foldSelect.value = String(currentLevel);
     foldSelect.addEventListener('change', () => {
       if (foldSelect.value === 'custom') return;
@@ -606,21 +915,70 @@ function buildGridMode(view, info) {
   const table = document.createElement('table');
   table.className = 'grid';
 
+  const colgroup = document.createElement('colgroup');
+  const fieldColEls = new Map();
+  const colNum = document.createElement('col');
+  colNum.className = 'col-num-col';
+  colNum.style.width = GRID_NUM_COL_W + 'px';
+  const colNode = document.createElement('col');
+  colNode.className = 'col-node-col';
+  colNode.style.width = (clampManualNodeColumnWidth(view.nodeColumnWidth) || GRID_NODE_COL_W) + 'px';
+  colgroup.appendChild(colNum);
+  colgroup.appendChild(colNode);
+  for (const col of columns) {
+    const id = columnFilterId(col);
+    const colField = document.createElement('col');
+    colField.className = 'col-field-col';
+    colField.dataset.colId = id;
+    colField.style.width = getFieldColumnWidth(view, id) + 'px';
+    fieldColEls.set(id, colField);
+    colgroup.appendChild(colField);
+  }
+  table.appendChild(colgroup);
+  syncGridTableWidth(table);
+
   const thead = document.createElement('thead');
   const hr = document.createElement('tr');
   const thNum = document.createElement('th');
   thNum.className = 'col-num';
-  thNum.textContent = '行';
+  thNum.textContent = '#';
   hr.appendChild(thNum);
   const thNode = document.createElement('th');
-  thNode.textContent = '节点';
+  thNode.className = 'col-node-head';
+  const nodeLabel = document.createElement('span');
+  nodeLabel.className = 'col-node-label';
+  nodeLabel.textContent = 'Node';
+  const nodeResizer = document.createElement('span');
+  nodeResizer.className = 'col-resizer col-node-resizer';
+  nodeResizer.tabIndex = 0;
+  nodeResizer.setAttribute('role', 'separator');
+  nodeResizer.setAttribute('aria-label', 'Resize Node column');
+  nodeResizer.setAttribute('aria-orientation', 'vertical');
+  nodeResizer.title = 'Drag to resize · Double-click to auto-fit';
+  thNode.appendChild(nodeLabel);
+  thNode.appendChild(nodeResizer);
+  setupNodeColumnResize(table, nodeResizer, colNode, view);
   hr.appendChild(thNode);
   for (const col of columns) {
+    const id = columnFilterId(col);
     const th = document.createElement('th');
-    th.className = col.isString ? 'col-str' : 'col-numeric';
-    th.textContent = col.isString ? col.key : '[' + col.key + ']';
-    th.title = '点击重命名该字段（全文档生效）';
-    th.addEventListener('click', () => {
+    th.className = col.isString ? 'col-str col-field-head' : 'col-numeric col-field-head';
+    const fieldLabel = document.createElement('span');
+    fieldLabel.className = 'col-field-label';
+    fieldLabel.textContent = col.isString ? col.key : '[' + col.key + ']';
+    const fieldResizer = document.createElement('span');
+    fieldResizer.className = 'col-resizer';
+    fieldResizer.tabIndex = 0;
+    fieldResizer.setAttribute('role', 'separator');
+    fieldResizer.setAttribute('aria-label', 'Resize column ' + col.key);
+    fieldResizer.setAttribute('aria-orientation', 'vertical');
+    fieldResizer.title = 'Drag to resize · Double-click to reset';
+    th.appendChild(fieldLabel);
+    th.appendChild(fieldResizer);
+    th.title = 'Click to rename this field (applies across the whole document)';
+    setupFieldColumnResize(table, fieldResizer, fieldColEls.get(id), view, id);
+    th.addEventListener('click', (event) => {
+      if (event.target.closest('.col-resizer')) return;
       const input = document.createElement('input');
       input.className = 'grid-th-edit';
       input.value = col.key;
@@ -655,9 +1013,9 @@ function buildGridMode(view, info) {
   nodeFilter.className = 'col-filter col-filter-node';
   nodeFilter.type = 'text';
   nodeFilter.spellcheck = false;
-  nodeFilter.placeholder = '筛选节点…';
+  nodeFilter.placeholder = 'Filter nodes…';
   nodeFilter.value = view.filter.node || '';
-  nodeFilter.title = '按节点键名筛选（忽略大小写）';
+  nodeFilter.title = 'Filter by node key (case-insensitive)';
   fNode.appendChild(nodeFilter);
   filterRow.appendChild(fNode);
 
@@ -669,9 +1027,9 @@ function buildGridMode(view, info) {
     input.className = 'col-filter';
     input.type = 'text';
     input.spellcheck = false;
-    input.placeholder = '筛选…';
+    input.placeholder = 'Filter…';
     input.value = view.filter.columns[id] || '';
-    input.title = '按列「' + (col.isString ? col.key : '[' + col.key + ']') + '」筛选（忽略大小写）';
+    input.title = 'Filter by column "' + (col.isString ? col.key : '[' + col.key + ']') + '" (case-insensitive)';
     input.addEventListener('input', () => {
       view.filter.columns[id] = input.value;
       refreshGridFilter(view);
@@ -694,7 +1052,9 @@ function buildGridMode(view, info) {
     view, node, columns,
     rows: result.rows, hitKeys: result.hitKeys, queries: result.queries,
     filtering: result.filtering, matched: result.matched, total: result.total,
+    table, colNode, nodeResizer,
     tbody, body: scroll, statusEl,
+    nodeAutoWidth: null,
   };
   updateGridFilterStatus(view);
 
@@ -742,14 +1102,14 @@ function buildGridRow(g, i) {
       const staticBtn = document.createElement('span');
       staticBtn.className = 'fold-btn static';
       staticBtn.textContent = '▾';
-      staticBtn.title = '筛选时自动展开';
+      staticBtn.title = 'Automatically expanded while filtering';
       tdNode.appendChild(staticBtn);
     } else {
       const btn = document.createElement('span');
       btn.className = 'fold-btn';
       const collapsed = view.collapsed.has(row.pathKey);
       btn.textContent = collapsed ? '▸' : '▾';
-      btn.title = collapsed ? '展开' : '折叠';
+      btn.title = collapsed ? 'Expand' : 'Collapse';
       btn.addEventListener('click', () => {
         if (view.collapsed.has(row.pathKey)) view.collapsed.delete(row.pathKey);
         else view.collapsed.add(row.pathKey);
@@ -773,7 +1133,7 @@ function buildGridRow(g, i) {
   tdNode.appendChild(keySpan);
 
   if (!isRoot && row.node.keyStart !== undefined) {
-    keySpan.title = '点击重命名键名';
+    keySpan.title = 'Click to rename key';
     keySpan.style.cursor = 'pointer';
     keySpan.addEventListener('click', () => {
       const input = document.createElement('input');
@@ -793,7 +1153,7 @@ function buildGridRow(g, i) {
     const typeBtn = document.createElement('button');
     typeBtn.className = 'key-type-btn';
     typeBtn.textContent = row.node.keyIsString ? 'Aa' : '123';
-    typeBtn.title = '切换键类型（字符串 / 数字）';
+    typeBtn.title = 'Toggle key type (string / number)';
     typeBtn.addEventListener('click', () => toggleNodeKeyType(row.node));
     tdNode.appendChild(typeBtn);
   }
@@ -808,21 +1168,21 @@ function buildGridRow(g, i) {
   const addBtn = document.createElement('button');
   addBtn.className = 'node-btn';
   addBtn.textContent = '+';
-  addBtn.title = '添加子节点';
+  addBtn.title = 'Add child node';
   addBtn.addEventListener('click', () => addChild(row.node));
   tdNode.appendChild(addBtn);
 
   const copyBtn = document.createElement('button');
   copyBtn.className = 'node-btn';
-  copyBtn.textContent = '复制';
-  copyBtn.title = '复制该节点（含子树）';
+  copyBtn.textContent = 'Copy';
+  copyBtn.title = 'Copy this node (including its subtree)';
   copyBtn.addEventListener('click', () => copyNode(row.node));
   tdNode.appendChild(copyBtn);
 
   const pasteBtn = document.createElement('button');
   pasteBtn.className = 'node-btn';
-  pasteBtn.textContent = '粘贴';
-  pasteBtn.title = '将剪贴板节点粘贴为子节点';
+  pasteBtn.textContent = 'Paste';
+  pasteBtn.title = 'Paste the clipboard node as a child';
   pasteBtn.addEventListener('click', () => pasteNode(row.node));
   tdNode.appendChild(pasteBtn);
 
@@ -830,7 +1190,7 @@ function buildGridRow(g, i) {
     const delBtn = document.createElement('button');
     delBtn.className = 'node-btn danger';
     delBtn.textContent = 'x';
-    delBtn.title = '删除该节点';
+    delBtn.title = 'Delete this node';
     delBtn.addEventListener('click', () => deleteNode(row.node, row.parent));
     tdNode.appendChild(delBtn);
   }
@@ -884,22 +1244,26 @@ function fillGridEmpty(g) {
   tr.className = 'grid-empty';
   const td = document.createElement('td');
   td.colSpan = colSpan;
-  td.textContent = '没有匹配的行，请调整搜索或筛选条件';
+  td.textContent = 'No matching rows; try adjusting your search or filters';
   tr.appendChild(td);
   g.tbody.appendChild(tr);
 }
 
-function renderGridRows(view) {
+function renderGridRows(view, shouldMeasureNode = false) {
   const g = view._gridRef;
   if (!g) return;
   const total = g.rows.length;
   if (total === 0) {
     if (g.filtering) fillGridEmpty(g);
     else g.tbody.textContent = '';
+    if (shouldMeasureNode) measureNodeAutoWidth(view);
+    else applyNodeColumnWidth(view);
     return;
   }
   if (total <= GRID_VIRTUALIZE_THRESHOLD) {
     fillGridRows(g, 0, total);
+    if (shouldMeasureNode) measureNodeAutoWidth(view);
+    else applyNodeColumnWidth(view);
     return;
   }
   const body = g.body;
@@ -909,6 +1273,8 @@ function renderGridRows(view) {
   let last = Math.min(total, Math.ceil((top + viewH) / GRID_ROW_H) + GRID_OVERSCAN);
   if (last <= first) last = Math.min(total, first + GRID_OVERSCAN * 2 + 10);
   fillGridRows(g, first, last);
+  if (shouldMeasureNode) measureNodeAutoWidth(view);
+  else applyNodeColumnWidth(view);
 }
 
 function buildScalarCell(node, parent) {
@@ -932,7 +1298,7 @@ function buildScalarCell(node, parent) {
     input.className = 'cell-input' + (node.type === 'reference' ? ' cell-ref' : '');
     input.spellcheck = false;
     input.value = node.type === 'string' ? node.value : node.raw;
-    input.title = node.type === 'string' ? '字符串' : node.type === 'number' ? '数字' : '表达式引用';
+    input.title = node.type === 'string' ? 'String' : node.type === 'number' ? 'Number' : 'Expression reference';
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') input.blur();
     });
@@ -942,7 +1308,7 @@ function buildScalarCell(node, parent) {
 
   const typeSel = document.createElement('select');
   typeSel.className = 'cell-type';
-  typeSel.title = '类型';
+  typeSel.title = 'Type';
   for (const t of ['string', 'number', 'boolean', 'nil', 'table', 'reference']) {
     const opt = document.createElement('option');
     opt.value = t;
@@ -956,7 +1322,7 @@ function buildScalarCell(node, parent) {
   const delBtn = document.createElement('button');
   delBtn.className = 'cell-del';
   delBtn.textContent = 'x';
-  delBtn.title = '删除该字段';
+  delBtn.title = 'Delete this field';
   delBtn.addEventListener('click', () => deleteField(node, parent));
   box.appendChild(delBtn);
 
@@ -971,7 +1337,7 @@ function commitScalar(node, input, type) {
   } else if (type === 'number') {
     const v = String(input).trim();
     if (!/^[+-]?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)$/.test(v)) {
-      setStatus('数字格式无效: ' + v, true);
+      setStatus('Invalid number format: ' + v, true);
       renderPanel();
       return;
     }
@@ -983,7 +1349,7 @@ function commitScalar(node, input, type) {
   } else if (type === 'reference') {
     const v = String(input).trim();
     if (!v) {
-      setStatus('表达式引用不能为空', true);
+      setStatus('Expression reference cannot be empty', true);
       renderPanel();
       return;
     }
@@ -992,7 +1358,7 @@ function commitScalar(node, input, type) {
   } else {
     return;
   }
-  postEdit(node.valueStart, node.valueEnd, newRaw, '已写回：' + node.raw + ' → ' + newRaw);
+  postEdit(node.valueStart, node.valueEnd, newRaw, 'Written back: ' + node.raw + ' → ' + newRaw);
 }
 
 // ------------------------------- 体检模式 -------------------------------
@@ -1001,10 +1367,10 @@ function buildLintItem(finding) {
   const item = document.createElement('button');
   item.type = 'button';
   item.className = 'lint-item ' + finding.severity;
-  item.title = '规则 ' + finding.id + ' · 第 ' + finding.line + ' 行 · 点击跳转到源码';
+  item.title = 'Rule ' + finding.id + ' · line ' + finding.line + ' · click to jump to source';
   const badge = document.createElement('span');
   badge.className = 'lint-badge';
-  badge.textContent = finding.severity === 'warn' ? '警告' : '提示';
+  badge.textContent = finding.severity === 'warn' ? 'Warning' : 'Info';
   const text = document.createElement('span');
   text.className = 'lint-text';
   text.textContent = finding.message;
@@ -1033,14 +1399,16 @@ function buildLintMode(view, info) {
   signature.textContent = 'ƒ ' + info.decl.name + '(' + paramNames + ')';
   const meta = document.createElement('div');
   meta.className = 'lint-meta' + (findings.length ? '' : ' ok');
-  meta.textContent = findings.length ? findings.length + ' 条建议' : '未发现明显问题';
+  meta.textContent = findings.length
+    ? findings.length + (findings.length === 1 ? ' suggestion' : ' suggestions')
+    : 'No obvious issues found';
   head.appendChild(signature);
   head.appendChild(meta);
   wrap.appendChild(head);
 
   const groups = [
-    { key: 'performance', title: '性能提示' },
-    { key: 'style', title: '规范提示' },
+    { key: 'performance', title: 'Performance' },
+    { key: 'style', title: 'Style' },
   ];
   for (const group of groups) {
     const items = findings.filter((f) => f.category === group.key);
@@ -1053,7 +1421,7 @@ function buildLintMode(view, info) {
     if (!items.length) {
       const empty = document.createElement('div');
       empty.className = 'lint-empty';
-      empty.textContent = '未发现';
+      empty.textContent = 'None found';
       section.appendChild(empty);
     } else {
       for (const finding of items) section.appendChild(buildLintItem(finding));
@@ -1063,9 +1431,9 @@ function buildLintMode(view, info) {
 
   const foot = document.createElement('div');
   foot.className = 'lint-foot';
-  foot.textContent = '静态启发式检查，共 ' + LuaLint.RULES.length +
-    ' 项规则：' + LuaLint.RULES.map((r) => r.name).join('、') +
-    '。仅供参考，点击条目可跳转到源码位置。';
+  foot.textContent = 'Static heuristic checks covering ' + LuaLint.RULES.length +
+    ' rules: ' + LuaLint.RULES.map((r) => r.name).join(', ') +
+    '. For reference only; click an item to jump to its source location.';
   wrap.appendChild(foot);
   return wrap;
 }
@@ -1080,7 +1448,7 @@ function buildValueMode(view, info) {
   nameRow.className = 'vf-row';
   const nameLabel = document.createElement('div');
   nameLabel.className = 'vf-label';
-  nameLabel.textContent = '变量名';
+  nameLabel.textContent = 'Variable name';
   const nameVal = document.createElement('div');
   nameVal.className = 'vf-name';
   nameVal.textContent = view.path.join('.');
@@ -1091,7 +1459,7 @@ function buildValueMode(view, info) {
   if (!node) {
     const hint = document.createElement('div');
     hint.className = 'vf-hint';
-    hint.textContent = '该声明没有可展示的表达式节点（如函数定义），请使用「体检」或「代码」模式。';
+    hint.textContent = 'This declaration has no displayable expression node (for example, a function definition). Use the "Lint" or "Code" mode instead.';
     panel.appendChild(hint);
     return panel;
   }
@@ -1101,7 +1469,7 @@ function buildValueMode(view, info) {
     typeRow.className = 'vf-row';
     const tl = document.createElement('div');
     tl.className = 'vf-label';
-    tl.textContent = '类型';
+    tl.textContent = 'Type';
     const tv = document.createElement('div');
     tv.className = 'vf-name';
     tv.textContent = 'table';
@@ -1110,7 +1478,9 @@ function buildValueMode(view, info) {
     panel.appendChild(typeRow);
     const hint = document.createElement('div');
     hint.className = 'vf-hint';
-    hint.textContent = '表节点包含 ' + node.children.length + ' 个直接子节点。请切换到「表格」模式查看网格，或「代码」模式在原生编辑器中查看原始代码。';
+    const childN = node.children.length;
+    hint.textContent = 'The table node has ' + childN + ' direct child ' + (childN === 1 ? 'node' : 'nodes') +
+      '. Switch to "Table" mode to see the grid, or "Code" mode to view the raw code in the native editor.';
     panel.appendChild(hint);
     return panel;
   }
@@ -1119,7 +1489,7 @@ function buildValueMode(view, info) {
   typeRow.className = 'vf-row';
   const typeLabel = document.createElement('div');
   typeLabel.className = 'vf-label';
-  typeLabel.textContent = '类型';
+  typeLabel.textContent = 'Type';
   const typeSelect = document.createElement('select');
   typeSelect.className = 'vf-select';
   for (const t of ['string', 'number', 'boolean', 'nil', 'reference']) {
@@ -1138,7 +1508,7 @@ function buildValueMode(view, info) {
   valRow.className = 'vf-row';
   const valLabel = document.createElement('div');
   valLabel.className = 'vf-label';
-  valLabel.textContent = '值';
+  valLabel.textContent = 'Value';
   valRow.appendChild(valLabel);
 
   if (node.type === 'boolean') {
@@ -1151,7 +1521,7 @@ function buildValueMode(view, info) {
   } else if (node.type === 'nil') {
     const span = document.createElement('span');
     span.className = 'cell-nil';
-    span.textContent = 'nil（空值）';
+    span.textContent = 'nil (null)';
     valRow.appendChild(span);
   } else {
     const input = document.createElement('input');
@@ -1168,7 +1538,7 @@ function buildValueMode(view, info) {
 
   const hint = document.createElement('div');
   hint.className = 'vf-hint';
-  hint.textContent = '修改后立即写回源码（保留周围注释与格式）；在编辑器中按 Ctrl+S 保存文件。';
+  hint.textContent = 'Changes are written back to the source immediately (surrounding comments and formatting are preserved). Press Ctrl+S in the editor to save the file.';
   panel.appendChild(hint);
   return panel;
 }
@@ -1176,7 +1546,7 @@ function buildValueMode(view, info) {
 function convertNodeType(node, newType) {
   if (newType === node.type) return;
   const defaults = { string: '""', number: '0', boolean: 'true', nil: 'nil', table: '{}', reference: 'nil' };
-  postEdit(node.valueStart, node.valueEnd, defaults[newType], '已转换类型：' + node.type + ' → ' + newType);
+  postEdit(node.valueStart, node.valueEnd, defaults[newType], 'Converted type: ' + node.type + ' → ' + newType);
 }
 
 // ------------------------------- 代码模式 -------------------------------
@@ -1226,8 +1596,8 @@ function buildCodeMode(info) {
   const hint = document.createElement('div');
   hint.className = 'code-hint';
   hint.textContent = info
-    ? '可直接编辑，改动会实时写回源码（仅替换当前片段，偏移 ' + info.range.start + '..' + info.range.end + '）'
-    : '当前声明没有可展示的表达式节点，可在表格或值视图中查看。';
+    ? 'Edit directly; changes are written back to the source in real time (only the current fragment is replaced, offsets ' + info.range.start + '..' + info.range.end + ')'
+    : 'This declaration has no displayable expression node; view it in Table or Value mode.';
   bar.appendChild(hint);
   wrap.appendChild(bar);
 
@@ -1238,8 +1608,8 @@ function buildCodeMode(info) {
   } else if (info) {
     const fallback = document.createElement('div');
     fallback.className = 'code-fallback-hint';
-    fallback.textContent = '内嵌编辑器资源缺失，代码无法在内嵌视图中渲染；' +
-      '请在扩展源码目录执行 npm run build:editor 重新生成 media/vendor/monaco.js。';
+    fallback.textContent = 'Embedded editor assets are missing, so the code cannot be rendered in the embedded view. ' +
+      'Run "npm run build:editor" in the extension source directory to regenerate media/vendor/monaco.js.';
     body.appendChild(fallback);
   }
   wrap.appendChild(body);

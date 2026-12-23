@@ -42,11 +42,11 @@ function updatePinButton() {
   if (!els.btnPin) return;
   const show = !!state.fileName && state.panelKind === 'single';
   els.btnPin.hidden = !show;
-  els.btnPin.textContent = state.pinned ? '已固定' : '固定';
+  els.btnPin.textContent = state.pinned ? 'Pinned' : 'Pin';
   els.btnPin.classList.toggle('active', state.pinned);
   els.btnPin.title = state.pinned
-    ? '当前页签已固定；再次点击恢复为可复用的预览页签'
-    : '固定当前页签；固定后打开其他声明会新建页签';
+    ? 'This tab is pinned; click again to restore it as a reusable preview tab'
+    : 'Pin the current tab; when pinned, opening another declaration creates a new tab';
 }
 
 // 文本变化后重新解析并整块重绘（init、外部更新、本地编辑共用）
@@ -143,7 +143,7 @@ window.addEventListener('message', (event) => {
 
   if (msg.type === 'editFailed') {
     state.pendingEdits = Math.max(0, state.pendingEdits - 1);
-    setStatus('编辑同步失败: ' + (msg.message || ''), true);
+    setStatus('Failed to sync edit: ' + (msg.message || ''), true);
   }
 });
 

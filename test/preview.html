@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -10,16 +10,16 @@
 <body>
 <div id="app">
   <div id="toolbar">
-    <span class="brand">Lua 视图</span>
+    <span class="brand">Lua View</span>
     <span id="fileName" class="file-name"></span>
-    <span id="dirtyBadge" class="dirty-badge" hidden>● 未保存</span>
+    <span id="dirtyBadge" class="dirty-badge" hidden>● Unsaved</span>
     <span class="spacer"></span>
     <span id="panelPath" class="panel-path"></span>
-    <select id="modeSelect" class="panel-mode" title="视图模式" hidden></select>
-    <button id="btnPin" class="tb-btn" hidden title="固定当前页签；固定后打开其他声明会新建页签">固定</button>
+    <select id="modeSelect" class="panel-mode" title="View Mode" hidden></select>
+    <button id="btnPin" class="tb-btn" hidden title="Pin the current tab; when pinned, opening another declaration creates a new tab">Pin</button>
   </div>
   <div id="content">
-    <div id="emptyHint">在编辑器或侧边栏「顶层声明」中右键选择可视化命令，即可在编辑器页签中查看声明。</div>
+    <div id="emptyHint">Right-click in the editor or in the "Top-level Declarations" sidebar view and choose a visualization command to view the declaration in an editor tab.</div>
     <div id="panelRoot" class="panel-single"></div>
     <div id="statusOverlay"></div>
   </div>
@@ -33,11 +33,11 @@
 
 <script>
   // 模拟扩展宿主环境：acquireVsCodeApi + ready/init/update/pinned 消息回显
-  window.__SAMPLE_LUA = `-- 配置示例（中文注释）
+  window.__SAMPLE_LUA = `-- Sample configuration comment
 local BASE = "/data"
 
 local Config = {
-    name = "测试配置",
+    name = "Sample Config",
     count = 10,
     enabled = true,
     nested = { a = 1, b = "x" },
@@ -149,23 +149,23 @@ end
         await sleep(80);
 
         // 1. init 协议与工具栏
-        check(state.text === S, 'init 文本已加载');
-        check(document.getElementById('fileName').textContent === 'config.lua', '工具栏显示文件名');
-        check(document.getElementById('dirtyBadge').hidden === true, '初始未保存标记隐藏');
-        check(document.getElementById('emptyHint').hidden === true, '有文件时隐藏空状态提示');
-        check(state.panelKind === 'single' && state.rootPath.join('.') === 'Config', 'init 默认打开 Config 单声明面板');
-        check($('#panelPath').textContent === 'Config', '工具栏显示当前声明路径');
-        check($('#modeSelect').hidden === false && $('#modeSelect').value === 'table', '工具栏模式选择器默认表格模式');
-        check(optValues($('#modeSelect')) === 'table,value,code', '表节点提供 表格/值/代码 三种模式');
-        check($('#btnPin').hidden === false && $('#btnPin').textContent === '固定', '单声明面板显示固定按钮');
-        check($('#panelRoot').classList.contains('panel-single'), '面板容器为单声明布局');
-        check(!$('.float-window') && !$('#floatLayer'), '已移除旧浮窗 DOM');
+        check(state.text === S, 'init text loaded');
+        check(document.getElementById('fileName').textContent === 'config.lua', 'toolbar shows file name');
+        check(document.getElementById('dirtyBadge').hidden === true, 'dirty badge hidden initially');
+        check(document.getElementById('emptyHint').hidden === true, 'empty hint hidden when a file is open');
+        check(state.panelKind === 'single' && state.rootPath.join('.') === 'Config', 'init opens the Config single-declaration panel by default');
+        check($('#panelPath').textContent === 'Config', 'toolbar shows current declaration path');
+        check($('#modeSelect').hidden === false && $('#modeSelect').value === 'table', 'toolbar mode selector defaults to Table mode');
+        check(optValues($('#modeSelect')) === 'table,value,code', 'table node offers Table/Value/Code modes');
+        check($('#btnPin').hidden === false && $('#btnPin').textContent === 'Pin', 'single panel shows Pin button');
+        check($('#panelRoot').classList.contains('panel-single'), 'panel container uses single-panel layout');
+        check(!$('.float-window') && !$('#floatLayer'), 'legacy floating-window DOM removed');
 
         // 2. 表格网格
         let tbody = $('.view-body tbody');
-        check(!!tbody && tbody.children.length === 5, '表格初始 5 行（含嵌套表行）');
-        check($$('.view-body thead tr:first-child th').length === 14, '表头 = 行号 + 节点 + 12 个标量列');
-        check($('.view-body .tree-key.root').textContent === 'Config', '根节点标题为 Config');
+        check(!!tbody && tbody.children.length === 5, 'grid initially has 5 rows (including nested table rows)');
+        check($$('.view-body thead tr:first-child th').length === 14, 'header = row number + Node + 12 scalar columns');
+        check($('.view-body .tree-key.root').textContent === 'Config', 'root node title is Config');
 
         // 3. 字符串单元格编辑写回
         const cfgDecl = ctx.decls.find((d) => d.name === 'Config');
@@ -173,42 +173,42 @@ end
         const nameCol = cols.findIndex((c) => c.isString && c.key === 'name');
         const nameTd = tbody.children[0].children[2 + nameCol];
         const nameInput = nameTd.querySelector('input.cell-input');
-        check(!!nameInput && nameInput.value === '测试配置', '字符串单元格显示解码值');
-        nameInput.value = '新配置';
+        check(!!nameInput && nameInput.value === 'Sample Config', 'string cell shows decoded value');
+        nameInput.value = 'New Config';
         nameInput.dispatchEvent(new Event('change', { bubbles: true }));
         const lastEdit1 = window.__posted[window.__posted.length - 1];
-        check(lastEdit1.type === 'edit' && lastEdit1.newText === '"新配置"', '字符串编辑发送带引号的写回');
-        check(state.text.indexOf('name = "新配置"') >= 0, '本地源码已更新');
+        check(lastEdit1.type === 'edit' && lastEdit1.newText === '"New Config"', 'string edit sends quoted write-back');
+        check(state.text.indexOf('name = "New Config"') >= 0, 'local source updated');
         await sleep(60);
-        check(window.__docText.indexOf('name = "新配置"') >= 0, '宿主模拟文档已更新');
-        check(state.pendingEdits === 0, '编辑回显已确认，pending 清零');
+        check(window.__docText.indexOf('name = "New Config"') >= 0, 'mock host document updated');
+        check(state.pendingEdits === 0, 'edit echo acknowledged, pending count reset');
 
         // 4. 数字校验
         tbody = $('.view-body tbody');
         const countCol = cols.findIndex((c) => c.isString && c.key === 'count');
         let countInput = tbody.children[0].children[2 + countCol].querySelector('input.cell-input');
-        check(!!countInput && countInput.value === '10', '数字单元格显示原文');
+        check(!!countInput && countInput.value === '10', 'number cell shows raw text');
         const beforeInvalid = state.text;
         countInput.value = 'abc';
         countInput.dispatchEvent(new Event('change', { bubbles: true }));
-        check(state.text === beforeInvalid, '非法数字不写回');
-        check($('#statusOverlay').textContent.indexOf('数字格式无效') >= 0, '非法数字给出错误提示');
+        check(state.text === beforeInvalid, 'invalid number is not written back');
+        check($('#statusOverlay').textContent.indexOf('Invalid number format') >= 0, 'invalid number shows an error status');
         tbody = $('.view-body tbody');
         countInput = tbody.children[0].children[2 + countCol].querySelector('input.cell-input');
-        check(!!countInput && countInput.value === '10', '非法输入被回滚');
+        check(!!countInput && countInput.value === '10', 'invalid input is reverted');
         countInput.value = '20';
         countInput.dispatchEvent(new Event('change', { bubbles: true }));
-        check(state.text.indexOf('count = 20') >= 0, '合法数字写回');
+        check(state.text.indexOf('count = 20') >= 0, 'valid number written back');
         await sleep(60);
 
         // 5. 布尔切换
         tbody = $('.view-body tbody');
         const enabledCol = cols.findIndex((c) => c.isString && c.key === 'enabled');
         const cb = tbody.children[0].children[2 + enabledCol].querySelector('input.cell-bool');
-        check(!!cb && cb.checked === true, '布尔单元格为勾选态');
+        check(!!cb && cb.checked === true, 'boolean cell is checked');
         cb.checked = false;
         cb.dispatchEvent(new Event('change', { bubbles: true }));
-        check(state.text.indexOf('enabled = false') >= 0, '布尔切换写回 false');
+        check(state.text.indexOf('enabled = false') >= 0, 'boolean toggle writes false');
         await sleep(60);
 
         // 6. 折叠 / 展开
@@ -221,31 +221,31 @@ end
           return null;
         };
         let foldDeep = findFold('deep');
-        check(!!foldDeep && foldDeep.textContent === '▾', 'deep 行有折叠按钮');
+        check(!!foldDeep && foldDeep.textContent === '▾', 'deep row has a fold button');
         foldDeep.click();
         tbody = $('.view-body tbody');
-        check(tbody.children.length === 4, '折叠 deep 后隐藏 deep.inner（剩 4 行）');
+        check(tbody.children.length === 4, 'collapsing deep hides deep.inner (4 rows left)');
         foldDeep = findFold('deep');
-        check(!!foldDeep && foldDeep.textContent === '▸', '折叠按钮变为展开态');
+        check(!!foldDeep && foldDeep.textContent === '▸', 'fold button switches to expand state');
         foldDeep.click();
         tbody = $('.view-body tbody');
-        check(tbody.children.length === 5, '再次展开恢复 5 行');
+        check(tbody.children.length === 5, 'expanding again restores 5 rows');
 
         // 6.5 表格按列筛选
         findFold('deep').click();
         tbody = $('.view-body tbody');
-        check(tbody.children.length === 4, '筛选前折叠 deep');
+        check(tbody.children.length === 4, 'deep is collapsed before filtering');
 
         const filterBar = $('.view-body .grid-filter-bar');
         const filterRow = $('.view-body tr.grid-filter-row');
         const clearBtn = $('.view-body .grid-filter-clear');
         const filterStatus = $('.view-body .grid-filter-status');
         check(!!filterBar && !!filterRow && !!clearBtn && !!filterStatus,
-          '表格模式提供按列筛选栏、筛选行、清除按钮与状态');
-        check($$('.view-body tr.grid-filter-row th').length === 14, '筛选行覆盖行号 + 节点 + 12 列');
+          'Table mode provides filter bar, filter row, Clear button, and status');
+        check($$('.view-body tr.grid-filter-row th').length === 14, 'filter row covers row number + Node + 12 columns');
         const filterInputs = () => $$('.view-body .col-filter');
-        check(filterInputs().length === 13, '节点列与每个数据列都有筛选输入框');
-        check(filterStatus.textContent === '共 4 行', '未筛选时状态显示当前可见行数');
+        check(filterInputs().length === 13, 'node column and every data column have filter inputs');
+        check(filterStatus.textContent === '4 rows', 'status shows visible row count when unfiltered');
 
         const nodeFilter = () => filterInputs()[0];
         const colFilter = (key, isString = true) => {
@@ -261,220 +261,220 @@ end
         tbody = $('.view-body tbody');
         const keyHit = $('.view-body tbody .tree-key.key-hit');
         check(tbody.children.length === 3 && !!keyHit && keyHit.textContent === 'inner',
-          '节点列筛选保留祖先路径并高亮命中键');
-        check(filterStatus.textContent === '匹配 1 行 · 显示 3 / 5', '节点列筛选状态显示匹配数与显示行数');
-        check($$('.view-body tbody .fold-btn.static').length === 2, '筛选时折叠按钮变为静态并自动展开');
-        check($$('.view-body tbody tr.row-hit').length === 1, '命中行有 row-hit 高亮');
+          'node-column filter keeps ancestor path and highlights hit key');
+        check(filterStatus.textContent === '1 match · showing 3 / 5', 'node filter status shows match and visible counts');
+        check($$('.view-body tbody .fold-btn.static').length === 2, 'fold buttons become static and auto-expanded while filtering');
+        check($$('.view-body tbody tr.row-hit').length === 1, 'matched row has row-hit highlight');
 
         setFilter(nodeFilter(), '');
-        setFilter(colFilter('name'), '新配置');
+        setFilter(colFilter('name'), 'New Config');
         tbody = $('.view-body tbody');
         check(tbody.children.length === 1 && $$('.view-body tbody td.cell-hit').length === 1,
-          '按 name 列筛选只保留命中行并高亮单元格');
-        check(filterStatus.textContent === '匹配 1 行 · 显示 1 / 5', '列筛选状态显示匹配 1 行');
+          'name-column filter keeps only matched rows and highlights cells');
+        check(filterStatus.textContent === '1 match · showing 1 / 5', 'column filter status shows 1 match');
 
         setFilter(colFilter('name'), '');
         setFilter(colFilter('b'), 'X');
         tbody = $('.view-body tbody');
         check(tbody.children.length === 2 && $$('.view-body tbody td.cell-hit').length === 1,
-          '按 b 列筛选忽略大小写并保留祖先路径');
-        check(filterStatus.textContent === '匹配 1 行 · 显示 2 / 5', '子行列筛选状态正确');
+          'b-column filter is case-insensitive and keeps ancestor path');
+        check(filterStatus.textContent === '1 match · showing 2 / 5', 'child-row column filter status is correct');
 
         setFilter(colFilter('a'), '1');
         tbody = $('.view-body tbody');
-        check(tbody.children.length === 2 && filterStatus.textContent === '匹配 1 行 · 显示 2 / 5',
-          '多个列筛选按 AND 组合命中');
+        check(tbody.children.length === 2 && filterStatus.textContent === '1 match · showing 2 / 5',
+          'multiple column filters combine with AND');
         setFilter(colFilter('a'), '2');
         tbody = $('.view-body tbody');
         check(tbody.children.length === 1 && !!tbody.querySelector('tr.grid-empty'),
-          '多个列筛选无匹配时显示空提示行');
+          'empty hint row shown when combined filters match nothing');
         setFilter(colFilter('b'), '');
         setFilter(colFilter('a'), '');
 
         setFilter(colFilter('name'), 'zzz');
         tbody = $('.view-body tbody');
-        check(tbody.children.length === 1 && !!tbody.querySelector('tr.grid-empty'), '无匹配列筛选显示空提示行');
-        check(filterStatus.textContent === '匹配 0 行 · 显示 0 / 5', '无匹配时状态显示 0 行');
+        check(tbody.children.length === 1 && !!tbody.querySelector('tr.grid-empty'), 'empty hint row shown when filter matches nothing');
+        check(filterStatus.textContent === '0 matches · showing 0 / 5', 'status shows 0 rows when nothing matches');
 
         clearBtn.click();
         tbody = $('.view-body tbody');
-        check(filterInputs().every((el) => el.value === '') && filterStatus.textContent === '共 4 行',
-          '清除按钮重置所有列筛选输入框');
-        check(tbody.children.length === 4, '清除筛选后恢复原有折叠状态');
+        check(filterInputs().every((el) => el.value === '') && filterStatus.textContent === '4 rows',
+          'Clear button resets all column filter inputs');
+        check(tbody.children.length === 4, 'original fold state restored after clearing filters');
 
         // 筛选状态在单元格编辑刷新后保留，并随值变化更新结果
         setFilter(colFilter('count'), '20');
         tbody = $('.view-body tbody');
-        check(tbody.children.length === 1, '按 count 列筛选命中根行');
+        check(tbody.children.length === 1, 'count-column filter matches the root row');
         const countInput2 = tbody.children[0].children[2 + countCol].querySelector('input.cell-input');
         countInput2.value = '21';
         countInput2.dispatchEvent(new Event('change', { bubbles: true }));
-        check(colFilter('count').value === '20', '编辑刷新后保留列筛选条件');
-        check($('.view-body .grid-filter-status').textContent === '匹配 0 行 · 显示 0 / 5',
-          '列筛选结果随单元格修改实时更新');
+        check(colFilter('count').value === '20', 'column filter persists across edit refresh');
+        check($('.view-body .grid-filter-status').textContent === '0 matches · showing 0 / 5',
+          'column filter results update live as cells change');
         await sleep(60);
         $('.view-body .grid-filter-clear').click();
         tbody = $('.view-body tbody');
-        check(tbody.children.length === 4, '再次清除筛选恢复折叠状态');
+        check(tbody.children.length === 4, 'clearing filters again restores fold state');
         findFold('deep').click();
         tbody = $('.view-body tbody');
-        check(tbody.children.length === 5, '展开 deep 恢复 5 行供后续测试');
+        check(tbody.children.length === 5, 'expanding deep restores 5 rows for later tests');
 
         // 7. 单声明面板模式切换
         const modeSel = $('#modeSelect');
         modeSel.value = 'value';
         modeSel.dispatchEvent(new Event('change', { bubbles: true }));
-        check(!!$('.view-body .value-panel'), '单声明面板切换到值模式');
-        check($('.value-panel .vf-name').textContent === 'Config', '值模式显示变量路径');
+        check(!!$('.view-body .value-panel'), 'single panel switches to Value mode');
+        check($('.value-panel .vf-name').textContent === 'Config', 'Value mode shows variable path');
         modeSel.value = 'code';
         modeSel.dispatchEvent(new Event('change', { bubbles: true }));
         await sleep(50);
-        check(!!$('.view-body .monaco-host .monaco-editor'), '代码模式在面板内嵌 Monaco 编辑器');
+        check(!!$('.view-body .monaco-host .monaco-editor'), 'Code mode embeds Monaco editor in the panel');
         const codeView = monacoOf();
         check(!!codeView && codeView.getValue().indexOf('local Config = {') === 0,
-          '内嵌编辑器以 Lua 语法展示声明源码');
+          'embedded editor shows declaration source with Lua syntax');
         check(!!codeView && codeView.getModel().getLanguageId() === 'lua',
-          '内嵌编辑器使用 Lua 语言模式');
+          'embedded editor uses Lua language mode');
         check(!!codeView && codeView.getDomNode().querySelectorAll('.view-line span').length >= 3,
-          '内嵌编辑器按 Lua 语法着色');
-        check(!$('.view-body .code-fallback-hint'), '内嵌编辑器资源可用，不显示降级提示');
-        check(!$('.view-body .code-open-btn'), '代码模式不再提供原生编辑器入口');
+          'embedded editor applies Lua syntax highlighting');
+        check(!$('.view-body .code-fallback-hint'), 'embedded editor assets available; no fallback hint');
+        check(!$('.view-body .code-open-btn'), 'Code mode no longer offers native-editor entry');
         check(window.__posted.filter((m) => m.type === 'openCode').length === 0,
-          '切换代码模式不再发送 openCode 消息');
+          'switching to Code mode sends no openCode message');
         // 内嵌编辑：在片段开头插入注释，应只替换对应偏移并立即写回源码
         const editCountBefore = window.__posted.filter((m) => m.type === 'edit').length;
         codeView.executeEdits('selftest', [{
           range: new window.LuaMonaco.monaco.Range(1, 1, 1, 1),
-          text: '-- 内嵌编辑\n',
+          text: '-- embedded edit\n',
         }]);
         const editMsg = window.__posted[window.__posted.length - 1];
         check(window.__posted.filter((m) => m.type === 'edit').length === editCountBefore + 1,
-          '内嵌编辑器改动发送一次 edit 消息');
-        check(editMsg.type === 'edit' && editMsg.newText === '-- 内嵌编辑\n',
-          '内嵌编辑器改动按最小差异写回');
-        check(state.text.indexOf('-- 内嵌编辑\nlocal Config = {') >= 0, '本地源码同步内嵌编辑结果');
+          'embedded edit sends one edit message');
+        check(editMsg.type === 'edit' && editMsg.newText === '-- embedded edit\n',
+          'embedded edit is written back as a minimal diff');
+        check(state.text.indexOf('-- embedded edit\nlocal Config = {') >= 0, 'local source syncs with embedded edit result');
         const commentTokens = window.LuaMonaco.monaco.editor
-          .tokenize('-- 内嵌编辑', 'lua')[0] || [];
+          .tokenize('-- embedded edit', 'lua')[0] || [];
         check(commentTokens.some((token) => token.type.indexOf('comment') >= 0),
-          'Lua 注释被识别为 comment token 并使用 Monaco 暗色主题着色');
-        check(monacoOf() === codeView, '写回后编辑器保持挂载不被重建');
-        check($('#modeSelect').value === 'code', '模式选择器同步为 code');
+          'Lua comment tokenized as comment and colored by Monaco dark theme');
+        check(monacoOf() === codeView, 'editor stays mounted after write-back');
+        check($('#modeSelect').value === 'code', 'mode selector synced to code');
         modeSel.value = 'table';
         modeSel.dispatchEvent(new Event('change', { bubbles: true }));
         tbody = $('.view-body tbody');
-        check(!!tbody && tbody.children.length === 5, '切回表格模式恢复网格');
-        check(!$('.view-body .monaco-editor') && !monacoOf(), '离开代码模式销毁内嵌编辑器');
+        check(!!tbody && tbody.children.length === 5, 'switching back to Table mode restores the grid');
+        check(!$('.view-body .monaco-editor') && !monacoOf(), 'leaving Code mode disposes the embedded editor');
 
         // 8. init 切换嵌套路径 + 代码模式请求原生编辑器
         initSingle(['Config', 'nested']);
         await sleep(20);
-        check(state.rootPath.join('.') === 'Config.nested', 'init 切换到嵌套字段 Config.nested');
-        check($('#panelPath').textContent === 'Config › nested', '工具栏路径同步为 Config › nested');
-        check($('#modeSelect').value === 'table', '嵌套表字段默认表格模式');
-        check($('.view-body .tree-key.root').textContent === 'nested', '嵌套表根节点为 nested');
+        check(state.rootPath.join('.') === 'Config.nested', 'init switches to nested field Config.nested');
+        check($('#panelPath').textContent === 'Config › nested', 'toolbar path syncs to Config › nested');
+        check($('#modeSelect').value === 'table', 'nested table field defaults to Table mode');
+        check($('.view-body .tree-key.root').textContent === 'nested', 'nested table root node is nested');
         $('#modeSelect').value = 'code';
         $('#modeSelect').dispatchEvent(new Event('change', { bubbles: true }));
         await sleep(50);
-        check(!!$('.view-body .monaco-host .monaco-editor'), '嵌套字段代码模式内嵌 Monaco');
+        check(!!$('.view-body .monaco-host .monaco-editor'), 'nested field Code mode embeds Monaco');
         const nestedView = monacoOf();
         check(!!nestedView && nestedView.getValue() === '{ a = 1, b = "x" }',
-          '内嵌编辑器展示嵌套字段源码片段');
+          'embedded editor shows nested field source fragment');
         check(window.__posted.filter((m) => m.type === 'openCode').length === 0,
-          '嵌套字段切换代码模式不发送 openCode');
+          'switching nested field to Code mode sends no openCode');
         // 等价于旧版代码模式编辑：nested 改为 { a = 2, b = "x" }，供后续排版断言使用
         window.__docText = window.__docText.replace('nested = { a = 1, b = "x" }', 'nested = { a = 2, b = "x" }');
         postHost({ type: 'update', text: window.__docText, isDirty: false });
         await sleep(20);
         $('#modeSelect').value = 'table';
         $('#modeSelect').dispatchEvent(new Event('change', { bubbles: true }));
-        check(!!$('.view-body tbody'), '切回表格模式恢复网格');
+        check(!!$('.view-body tbody'), 'switching back to Table mode restores the grid');
 
         // 9. 缺失路径
         initSingle(['Config', 'missing']);
         await sleep(20);
-        check($('#panelPath').textContent === 'Config › missing', '缺失路径仍显示工具栏路径');
+        check($('#panelPath').textContent === 'Config › missing', 'missing path still shown in toolbar');
         const missing = $('.view-body .view-missing');
-        check(!!missing && missing.textContent.indexOf('声明或字段已不存在：Config.missing') >= 0, '缺失路径显示失效提示');
+        check(!!missing && missing.textContent.indexOf('Declaration or field no longer exists: Config.missing') >= 0, 'missing path shows unavailable hint');
 
         // 10. 标量声明：值模式编辑与类型转换
         initSingle(['Single']);
         await sleep(20);
-        check($('#modeSelect').value === 'value', '标量声明默认值模式');
-        check(optValues($('#modeSelect')) === 'value,code', '标量仅提供 值/代码 两种模式');
+        check($('#modeSelect').value === 'value', 'scalar declaration defaults to Value mode');
+        check(optValues($('#modeSelect')) === 'value,code', 'scalar offers only Value/Code modes');
         let vfInput = $('.view-body .vf-input');
-        check(!!vfInput && vfInput.value === '42', '值模式显示数字原文');
+        check(!!vfInput && vfInput.value === '42', 'Value mode shows raw number');
         vfInput.value = '43';
         vfInput.dispatchEvent(new Event('change', { bubbles: true }));
-        check(state.text.indexOf('local Single = 43') >= 0, '值模式数字写回');
+        check(state.text.indexOf('local Single = 43') >= 0, 'Value mode writes number back');
         await sleep(60);
         const typeSel = $('.view-body .vf-select');
-        check(!!typeSel && typeSel.value === 'number', '值模式类型选择为 number');
+        check(!!typeSel && typeSel.value === 'number', 'Value mode type select is number');
         typeSel.value = 'string';
         typeSel.dispatchEvent(new Event('change', { bubbles: true }));
-        check(state.text.indexOf('local Single = ""') >= 0, '值模式类型转换为 string');
+        check(state.text.indexOf('local Single = ""') >= 0, 'Value mode converts type to string');
         await sleep(60);
 
         // 11. 函数声明：默认体检模式
         initSingle(['Util.Helper']);
         await sleep(20);
-        check($('#panelPath').textContent === 'Util.Helper', '函数声明路径显示 Util.Helper');
-        check($('#modeSelect').value === 'lint', '函数声明默认体检模式');
-        check(optValues($('#modeSelect')) === 'lint,code', '函数声明提供 体检/代码 两种模式');
+        check($('#panelPath').textContent === 'Util.Helper', 'function declaration path shows Util.Helper');
+        check($('#modeSelect').value === 'lint', 'function declaration defaults to Lint mode');
+        check(optValues($('#modeSelect')) === 'lint,code', 'function declaration offers Lint/Code modes');
         check(!!$('.view-body .lint-mode .lint-signature') &&
-          $('.view-body .lint-signature').textContent.indexOf('Util.Helper') >= 0, '体检模式显示函数签名');
-        check($('.view-body .lint-meta').textContent === '未发现明显问题', '干净函数体检通过');
+          $('.view-body .lint-signature').textContent.indexOf('Util.Helper') >= 0, 'Lint mode shows function signature');
+        check($('.view-body .lint-meta').textContent === 'No obvious issues found', 'clean function passes lint');
         $('#modeSelect').value = 'code';
         $('#modeSelect').dispatchEvent(new Event('change', { bubbles: true }));
         await sleep(50);
-        check(!!$('.view-body .monaco-host .monaco-editor'), '函数代码模式内嵌 Monaco');
+        check(!!$('.view-body .monaco-host .monaco-editor'), 'function Code mode embeds Monaco');
         const fnView = monacoOf();
         check(!!fnView && fnView.getValue().indexOf('Util.Helper') >= 0,
-          '内嵌编辑器展示函数声明源码');
+          'embedded editor shows function declaration source');
         fnView.executeEdits('selftest', [{
           range: new window.LuaMonaco.monaco.Range(1, 1, 1, 1),
-          text: '-- 函数注释\n',
+          text: '-- function note\n',
         }]);
         const fnEditMsg = window.__posted[window.__posted.length - 1];
-        check(fnEditMsg.type === 'edit' && fnEditMsg.newText === '-- 函数注释\n',
-          '函数代码视图支持内嵌编辑写回');
+        check(fnEditMsg.type === 'edit' && fnEditMsg.newText === '-- function note\n',
+          'function Code view supports embedded edit write-back');
 
         // 12. 概览面板：全部顶层声明
         initOverview();
         await sleep(20);
-        check(state.panelKind === 'overview', 'init overview 切换为概览面板');
-        check($('#panelRoot').classList.contains('panel-overview'), '面板容器为概览布局');
-        check(state.views.length === 6 && $$('.view-section').length === 6, '概览面板渲染 6 个顶层声明');
+        check(state.panelKind === 'overview', 'init overview switches to overview panel');
+        check($('#panelRoot').classList.contains('panel-overview'), 'panel container uses overview layout');
+        check(state.views.length === 6 && $$('.view-section').length === 6, 'overview renders 6 top-level declarations');
         const titles = $$('.view-section .view-title').map((el) => el.textContent).join(',');
-        check(titles === 'BASE,Config,Single,a,b,Util.Helper', '概览 section 顺序与顶层声明一致');
-        check($('#panelPath').textContent === '全部声明', '概览工具栏显示全部声明');
-        check($('#modeSelect').hidden === true, '概览隐藏工具栏模式选择');
-        check($('#btnPin').hidden === true, '概览隐藏固定按钮');
+        check(titles === 'BASE,Config,Single,a,b,Util.Helper', 'overview sections match top-level declaration order');
+        check($('#panelPath').textContent === 'All Declarations', 'overview toolbar shows All Declarations');
+        check($('#modeSelect').hidden === true, 'overview hides toolbar mode selector');
+        check($('#btnPin').hidden === true, 'overview hides Pin button');
 
         const sectionByKey = (path) => {
           const key = LuaParser.pathKey(path);
           return $$('.view-section').find((sec) => sec.dataset.pathKey === key) || null;
         };
         const cfgSection = sectionByKey(['Config']);
-        check(!!cfgSection && !!cfgSection.querySelector('table.grid'), '概览 Config section 渲染表格');
-        check(!!cfgSection && cfgSection.querySelectorAll('tbody tr').length === 5, '概览 Config 表格 5 行');
+        check(!!cfgSection && !!cfgSection.querySelector('table.grid'), 'overview Config section renders grid');
+        check(!!cfgSection && cfgSection.querySelectorAll('tbody tr').length === 5, 'overview Config grid has 5 rows');
         check(!!cfgSection && optValues(cfgSection.querySelector('.view-mode')) === 'table,value,code',
-          '概览 Config section 提供三种模式');
+          'overview Config section offers three modes');
         const fnSection = sectionByKey(['Util.Helper']);
-        check(!!fnSection && !!fnSection.querySelector('.lint-mode'), '概览函数 section 默认体检模式');
+        check(!!fnSection && !!fnSection.querySelector('.lint-mode'), 'overview function section defaults to Lint mode');
         check(!!fnSection && optValues(fnSection.querySelector('.view-mode')) === 'lint,code',
-          '概览函数 section 提供 体检/代码 两种模式');
+          'overview function section offers Lint/Code modes');
         check(!!fnSection && fnSection.querySelector('.view-kind').textContent.indexOf('function') >= 0,
-          '概览函数 section 显示类型说明');
+          'overview function section shows type summary');
 
         // 概览内编辑写回
         const singleSec = sectionByKey(['Single']);
         const sInput = singleSec && singleSec.querySelector('.vf-input');
-        check(!!sInput && sInput.value === '', '概览 Single section 值模式显示当前空字符串');
+        check(!!sInput && sInput.value === '', 'overview Single section Value mode shows empty string');
         sInput.value = 'hello';
         sInput.dispatchEvent(new Event('change', { bubbles: true }));
-        check(state.text.indexOf('local Single = "hello"') >= 0, '概览内编辑写回源码');
+        check(state.text.indexOf('local Single = "hello"') >= 0, 'edit inside overview writes source back');
         await sleep(60);
-        check(window.__docText.indexOf('local Single = "hello"') >= 0, '概览编辑同步到宿主文档');
+        check(window.__docText.indexOf('local Single = "hello"') >= 0, 'overview edit syncs to host document');
 
         // 概览 section 模式切换
         let cfgSec2 = sectionByKey(['Config']);
@@ -482,50 +482,50 @@ end
         cfgModeSel.value = 'value';
         cfgModeSel.dispatchEvent(new Event('change', { bubbles: true }));
         const cfgSec3 = sectionByKey(['Config']);
-        check(!!cfgSec3 && !!cfgSec3.querySelector('.value-panel'), '概览 section 切换为值模式');
+        check(!!cfgSec3 && !!cfgSec3.querySelector('.value-panel'), 'overview section switches to Value mode');
         const cfgModeSel2 = cfgSec3.querySelector('.view-mode');
         cfgModeSel2.value = 'table';
         cfgModeSel2.dispatchEvent(new Event('change', { bubbles: true }));
         const cfgSec4 = sectionByKey(['Config']);
-        check(!!cfgSec4 && !!cfgSec4.querySelector('table.grid'), '概览 section 切回表格模式');
+        check(!!cfgSec4 && !!cfgSec4.querySelector('table.grid'), 'overview section switches back to Table mode');
 
         // 13. 固定按钮与 pin 协议
         initSingle(['Config']);
         await sleep(20);
-        check($('#btnPin').hidden === false && $('#btnPin').textContent === '固定', '返回单声明面板显示固定按钮');
+        check($('#btnPin').hidden === false && $('#btnPin').textContent === 'Pin', 'returning to single panel shows Pin button');
         $('#btnPin').click();
         await sleep(20);
         const pinMsg = window.__posted[window.__posted.length - 1];
-        check(pinMsg.type === 'pin' && pinMsg.pinned === true, '点击固定发送 pin 消息');
-        check(state.pinned === true && $('#btnPin').textContent === '已固定', '固定状态回显');
-        check($('#btnPin').classList.contains('active'), '固定按钮高亮');
+        check(pinMsg.type === 'pin' && pinMsg.pinned === true, 'clicking Pin sends pin message');
+        check(state.pinned === true && $('#btnPin').textContent === 'Pinned', 'pinned state echoed back');
+        check($('#btnPin').classList.contains('active'), 'Pin button is highlighted');
         $('#btnPin').click();
         await sleep(20);
-        check(state.pinned === false && $('#btnPin').textContent === '固定', '再次点击取消固定');
+        check(state.pinned === false && $('#btnPin').textContent === 'Pin', 'clicking again unpins');
 
         // 14. 外部更新 / 保存状态同步
         await sleep(40);
-        window.__docText += '\n-- 外部编辑\n';
+        window.__docText += '\n-- external edit\n';
         postHost({ type: 'update', text: window.__docText, isDirty: false });
         await sleep(20);
-        check(state.text === window.__docText, '外部 update 同步到面板');
-        check(state.isDirty === false && $('#dirtyBadge').hidden === true, '外部 update 同步未保存状态');
+        check(state.text === window.__docText, 'external update syncs to panel');
+        check(state.isDirty === false && $('#dirtyBadge').hidden === true, 'external update syncs dirty state');
         postHost({ type: 'update', text: window.__docText, isDirty: true });
         await sleep(20);
-        check($('#dirtyBadge').hidden === false, 'dirty update 显示未保存标记');
+        check($('#dirtyBadge').hidden === false, 'dirty update shows unsaved badge');
         postHost({ type: 'saved', isDirty: false });
         await sleep(20);
-        check($('#dirtyBadge').hidden === true, 'saved 消息清除未保存标记');
+        check($('#dirtyBadge').hidden === true, 'saved message clears unsaved badge');
 
         // 15. 网格结构编辑：添加子节点 / 复制粘贴 / 删除节点（最小写回，保留原文排版与注释）
         let cfgEl = $('.view-body');
         let cfgTbody = cfgEl.querySelector('tbody');
         cfgTbody.children[0].querySelector('.node-btn').click();
         await sleep(60);
-        check(state.text.indexOf('[10] = ""') >= 0, '添加子节点生成 [10] = ""');
-        check(state.text.indexOf('-- 配置示例（中文注释）') >= 0, '结构编辑后注释保留');
-        check(state.text.indexOf('    nested = { a = 2, b = "x" },') >= 0, '结构编辑后单行嵌套表排版保留');
-        check(state.text.indexOf('    [ "str key" ] = "v",') >= 0, '结构编辑后方括号键写法保留');
+        check(state.text.indexOf('[10] = ""') >= 0, 'adding a child generates [10] = ""');
+        check(state.text.indexOf('-- Sample configuration comment') >= 0, 'comment preserved after structural edit');
+        check(state.text.indexOf('    nested = { a = 2, b = "x" },') >= 0, 'single-line nested table formatting preserved after structural edit');
+        check(state.text.indexOf('    [ "str key" ] = "v",') >= 0, 'bracket-key notation preserved after structural edit');
         const rowByKey = (el, key) => {
           const rows = Array.from(el.querySelectorAll('tbody tr'));
           return rows.find((tr) => {
@@ -535,76 +535,76 @@ end
         };
         cfgEl = $('.view-body');
         const nestedRow = rowByKey(cfgEl, 'nested');
-        check(!!nestedRow, '找到 nested 行');
+        check(!!nestedRow, 'nested row found');
         nestedRow.querySelectorAll('.node-btn')[1].click();
-        check(!!state.clipboard && state.clipboard.key === 'nested', '复制节点写入剪贴板');
+        check(!!state.clipboard && state.clipboard.key === 'nested', 'copying node stores it in the clipboard');
         cfgEl = $('.view-body');
         cfgTbody = cfgEl.querySelector('tbody');
         cfgTbody.children[0].querySelectorAll('.node-btn')[2].click();
         await sleep(60);
-        check(state.text.indexOf('nested2 = { a = 2, b = "x" },') >= 0, '粘贴重名键自动改名为 nested2 且保持单行格式');
-        check(state.text.indexOf('-- 配置示例（中文注释）') >= 0 && state.text.indexOf('    [ "str key" ] = "v",') >= 0,
-          '粘贴后其余原文保持不变');
+        check(state.text.indexOf('nested2 = { a = 2, b = "x" },') >= 0, 'pasting a duplicate key auto-renames it to nested2 and keeps single-line format');
+        check(state.text.indexOf('-- Sample configuration comment') >= 0 && state.text.indexOf('    [ "str key" ] = "v",') >= 0,
+          'rest of the source stays unchanged after paste');
         cfgEl = $('.view-body');
         const nested2Row = rowByKey(cfgEl, 'nested2');
-        check(!!nested2Row, '表格中显示嵌套副本 nested2');
+        check(!!nested2Row, 'pasted nested copy nested2 is shown in the grid');
         const delBtn = nested2Row.querySelector('.node-btn.danger');
-        check(!!delBtn, '嵌套行存在删除按钮');
+        check(!!delBtn, 'nested row has a delete button');
         delBtn.click();
         await sleep(60);
         check(state.text.indexOf('nested2 =') < 0 && state.text.indexOf('    nested = { a = 2, b = "x" },') >= 0,
-          '删除副本后恢复原排版且无残留空行');
-        check(state.text.indexOf('-- 配置示例（中文注释）') >= 0, '删除后注释仍保留');
+          'deleting the copy restores original formatting with no leftover blank lines');
+        check(state.text.indexOf('-- Sample configuration comment') >= 0, 'comment still preserved after deletion');
 
         // 16. 列头重命名（全文档生效）
         cfgEl = $('.view-body');
         const ths = Array.from(cfgEl.querySelectorAll('thead th'));
         const nameTh = ths.find((th) => th.textContent === 'name');
-        check(!!nameTh, '表头存在 name 列');
+        check(!!nameTh, 'header has name column');
         nameTh.click();
         const thEdit = nameTh.querySelector('input.grid-th-edit');
-        check(!!thEdit, '列头点击出现重命名输入框');
+        check(!!thEdit, 'clicking column header shows rename input');
         thEdit.value = 'title';
         thEdit.dispatchEvent(new Event('blur'));
         await sleep(60);
-        check(state.text.indexOf('title = "新配置"') >= 0, '列头重命名全文档生效（name → title）');
+        check(state.text.indexOf('title = "New Config"') >= 0, 'header rename applies document-wide (name → title)');
 
         // 17. 失效与恢复：删除声明后提示，恢复后保留原模式
         initSingle(['Single']);
         await sleep(20);
-        check(!!$('.view-body .vf-input'), 'Single 单声明面板默认值模式');
+        check(!!$('.view-body .vf-input'), 'Single panel defaults to Value mode');
         const beforeDel = state.text;
         const singleLine = 'local Single = "hello"\n';
         const singlePos = beforeDel.indexOf('local Single');
-        check(singlePos >= 0, '定位 Single 声明');
+        check(singlePos >= 0, 'Single declaration located');
         postEdit(singlePos, singlePos + singleLine.length, '', '');
         await sleep(20);
         const missEl = $('.view-body .view-missing');
-        check(!!missEl && missEl.textContent.indexOf('声明或字段已不存在：Single') >= 0, '声明删除后显示失效提示');
+        check(!!missEl && missEl.textContent.indexOf('Declaration or field no longer exists: Single') >= 0, 'unavailable hint shown after declaration deleted');
         postEdit(singlePos, singlePos, singleLine, '');
         await sleep(20);
-        check(!$('.view-body .view-missing') && !!$('.view-body .vf-input'), '恢复声明后自动恢复值模式');
+        check(!$('.view-body .view-missing') && !!$('.view-body .vf-input'), 'Value mode restored automatically after declaration restored');
         await sleep(60);
 
         // 18. editFailed 提示
-        postHost({ type: 'editFailed', message: '模拟失败' });
+        postHost({ type: 'editFailed', message: 'simulated failure' });
         await sleep(20);
-        check($('#statusOverlay').textContent.indexOf('编辑同步失败: 模拟失败') >= 0, 'editFailed 显示错误提示');
+        check($('#statusOverlay').textContent.indexOf('Failed to sync edit: simulated failure') >= 0, 'editFailed shows error status');
 
         // 19. 空文档 / 重新 init
         postHost({ type: 'init', kind: 'single', path: ['Config'], text: '', fileName: '', isDirty: false, pinned: false });
         await sleep(20);
-        check(state.views.length === 0 && $$('#panelRoot *').length === 0, 'init 空文档清空面板内容');
-        check($('#emptyHint').hidden === false, '无文件时显示空状态提示');
-        check($('#fileName').textContent === '', '无文件时文件名清空');
-        check($('#btnPin').hidden === true, '无文件时隐藏固定按钮');
+        check(state.views.length === 0 && $$('#panelRoot *').length === 0, 'init with empty document clears panel content');
+        check($('#emptyHint').hidden === false, 'empty state shown when no file is open');
+        check($('#fileName').textContent === '', 'file name cleared when no file is open');
+        check($('#btnPin').hidden === true, 'Pin button hidden when no file is open');
         postHost({
           type: 'init', kind: 'single', path: ['Config'], text: window.__docText,
           fileName: 'config.lua', isDirty: false, pinned: false,
         });
         await sleep(20);
-        check(state.text === window.__docText && $('#emptyHint').hidden === true, '重新 init 恢复文档内容');
-        check($$('.view-body tbody tr').length === 5, '恢复后重新渲染 Config 网格');
+        check(state.text === window.__docText && $('#emptyHint').hidden === true, 're-init restores document content');
+        check($$('.view-body tbody tr').length === 5, 'Config grid re-rendered after restore');
 
         // 20. 函数体检：规则命中与条目跳转
         window.__docText += [
@@ -624,18 +624,18 @@ end
         await sleep(30);
         const lintEl = $('.view-body .lint-mode');
         const lintText = lintEl ? lintEl.textContent : '';
-        check(!!lintEl && lintText.indexOf('参数共 5 个') >= 0, '体检检测参数过多');
-        check(lintText.indexOf('字符串拼接') >= 0, '体检检测循环内字符串拼接');
-        check(lintText.indexOf('math.floor') >= 0, '体检检测循环内全局库查找');
-        check(lintText.indexOf('total') >= 0 && lintText.indexOf('全局环境') >= 0, '体检检测隐式全局赋值');
-        check(lintText.indexOf('unused') >= 0 && lintText.indexOf('局部变量') >= 0, '体检检测未使用局部变量');
-        check($$('.view-body .lint-item').length >= 6, '体检条目按建议数量渲染');
+        check(!!lintEl && lintText.indexOf('Function has 5 parameters') >= 0, 'lint detects too many parameters');
+        check(lintText.indexOf('String concatenation (..)') >= 0, 'lint detects string concatenation in loops');
+        check(lintText.indexOf('math.floor') >= 0, 'lint detects global library lookup in loops');
+        check(lintText.indexOf('total') >= 0 && lintText.indexOf('global environment') >= 0, 'lint detects implicit global assignment');
+        check(lintText.indexOf('unused') >= 0 && lintText.indexOf('Local variable') >= 0, 'lint detects unused local variable');
+        check($$('.view-body .lint-item').length >= 6, 'lint items rendered per suggestion count');
         const lintItem = $('.view-body .lint-item');
-        check(!!lintItem && lintItem.classList.contains('warn') === false, '首条为提示级别条目');
+        check(!!lintItem && lintItem.classList.contains('warn') === false, 'first item is an info-level entry');
         lintItem.click();
         const revealMsg = window.__posted[window.__posted.length - 1];
         check(revealMsg.type === 'reveal' && typeof revealMsg.start === 'number' && revealMsg.end >= revealMsg.start,
-          '点击体检条目发送 reveal 消息');
+          'clicking a lint item sends a reveal message');
       } catch (e) {
         failed++;
         results.push('FAIL exception: ' + (e && e.stack ? e.stack : e));

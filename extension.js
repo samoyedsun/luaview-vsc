@@ -75,7 +75,7 @@ class VisualizationPanelManager {
       existing.panel.reveal(undefined, false);
       return existing;
     }
-    const panel = this.createPanel('全部声明 · ' + baseName(doc));
+    const panel = this.createPanel('All Declarations · ' + baseName(doc));
     const entry = {
       key,
       panel,
@@ -175,28 +175,28 @@ class VisualizationPanelManager {
     const editorUri = webview.asWebviewUri(vscode.Uri.joinPath(this.mediaRoot, 'vendor', 'monaco.js'));
 
     return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data:; script-src 'nonce-${nonce}'; worker-src ${webview.cspSource};">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${monacoStyleUri}">
 <link rel="stylesheet" href="${styleUri}">
-<title>Lua 视图</title>
+<title>Lua View</title>
 </head>
 <body>
 <div id="app">
   <div id="toolbar">
-    <span class="brand">Lua 视图</span>
+    <span class="brand">Lua View</span>
     <span id="fileName" class="file-name"></span>
-    <span id="dirtyBadge" class="dirty-badge" hidden>● 未保存</span>
+    <span id="dirtyBadge" class="dirty-badge" hidden>● Unsaved</span>
     <span class="spacer"></span>
     <span id="panelPath" class="panel-path"></span>
-    <select id="modeSelect" class="panel-mode" title="视图模式" hidden></select>
-    <button id="btnPin" class="tb-btn" hidden title="固定当前页签；固定后打开其他声明会新建页签">固定</button>
+    <select id="modeSelect" class="panel-mode" title="View Mode" hidden></select>
+    <button id="btnPin" class="tb-btn" hidden title="Pin the current tab; when pinned, opening another declaration creates a new tab">Pin</button>
   </div>
   <div id="content">
-    <div id="emptyHint">在编辑器或侧边栏「顶层声明」中右键选择可视化命令，即可在编辑器页签中查看声明。</div>
+    <div id="emptyHint">Right-click in the editor or in the "Top-level Declarations" sidebar view and choose a visualization command to view the declaration in an editor tab.</div>
     <div id="panelRoot" class="panel-single"></div>
     <div id="statusOverlay"></div>
   </div>
@@ -305,17 +305,17 @@ class VisualizationPanelManager {
 // 顶层声明列表
 // ---------------------------------------------------------------------------
 function nodeSummary(node) {
-  if (!node) return '表达式';
-  if (node.type === 'table') return 'table · ' + node.children.length + ' 项';
+  if (!node) return 'Expression';
+  if (node.type === 'table') return 'table · ' + node.children.length + ' items';
   return node.type;
 }
 
 function declSummary(decl, ctx) {
   if (decl.kind === 'func') {
-    const base = 'function · ' + decl.params.length + ' 个参数';
+    const base = 'function · ' + decl.params.length + ' params';
     if (!ctx) return base;
     const count = LuaLint.analyzeFunction(ctx, decl).length;
-    return count ? base + ' · 建议 ' + count : base;
+    return count ? base + ' · ' + count + ' suggestions' : base;
   }
   return nodeSummary(decl.node);
 }
@@ -375,7 +375,7 @@ class DeclTreeItem extends vscode.TreeItem {
     this.contextValue = 'luaview.decl';
     this.command = {
       command: 'luaScriptView.revealDecl',
-      title: '跳转到声明',
+      title: 'Go to Declaration',
       arguments: [{ uri: this.docUri, start: decl.nameStart, end: decl.nameEnd }],
     };
   }
@@ -399,7 +399,7 @@ class FieldTreeItem extends vscode.TreeItem {
     this.contextValue = 'luaview.decl';
     this.command = {
       command: 'luaScriptView.revealDecl',
-      title: '跳转到声明',
+      title: 'Go to Declaration',
       arguments: [{ uri: this.docUri, start, end }],
     };
   }
@@ -437,9 +437,9 @@ class LuaOutlineProvider {
   updateView() {
     if (!this.treeView) return;
     if (!this.document) {
-      this.treeView.message = '打开一个 .lua 文件以查看顶层声明。';
+      this.treeView.message = 'Open a .lua file to see top-level declarations.';
     } else if (this.items.length === 0) {
-      this.treeView.message = '当前文件没有可展示的顶层声明。';
+      this.treeView.message = 'The current file has no top-level declarations to display.';
     } else {
       this.treeView.message = undefined;
     }
@@ -504,7 +504,7 @@ async function visualizeDecl(panels, item) {
 async function visualizeAll(panels) {
   const editor = vscode.window.activeTextEditor;
   if (!editor || !isLuaDocument(editor.document)) {
-    vscode.window.showInformationMessage('请先打开一个 .lua 文件。');
+    vscode.window.showInformationMessage('Please open a .lua file first.');
     return;
   }
   panels.openOverview(editor.document);

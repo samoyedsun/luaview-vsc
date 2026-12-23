@@ -1,9 +1,10 @@
 {
   "name": "luaview",
   "displayName": "Lua View",
-  "description": "Lua 脚本可视化视图：原生编辑器 + 编辑器页签可视化面板（表格 / 值 / 代码）",
-  "version": "0.0.8",
+  "description": "Visual Lua config editor with table, value, Monaco code, and lint panels.",
+  "version": "0.0.1",
   "publisher": "samoyedsun",
+  "icon": "media/icon.png",
   "private": true,
   "engines": {
     "vscode": "^1.80.0"
@@ -21,7 +22,7 @@
       "activitybar": [
         {
           "id": "luaview",
-          "title": "Lua 视图",
+          "title": "Lua View",
           "icon": "media/icon.svg"
         }
       ]
@@ -31,26 +32,27 @@
         {
           "type": "tree",
           "id": "luaview.outline",
-          "name": "顶层声明"
+          "name": "Top-level Declarations",
+          "icon": "media/icon.svg"
         }
       ]
     },
     "commands": [
       {
         "command": "luaScriptView.visualizeAll",
-        "title": "可视化全部变量",
-        "category": "Lua 视图",
+        "title": "Visualize All Variables",
+        "category": "Lua View",
         "icon": "$(preview)"
       },
       {
         "command": "luaScriptView.revealDecl",
-        "title": "跳转到声明",
-        "category": "Lua 视图"
+        "title": "Go to Declaration",
+        "category": "Lua View"
       },
       {
         "command": "luaScriptView.visualizeDecl",
-        "title": "可视化该声明",
-        "category": "Lua 视图"
+        "title": "Visualize This Declaration",
+        "category": "Lua View"
       }
     ],
     "menus": {

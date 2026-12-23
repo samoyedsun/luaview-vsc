@@ -9,12 +9,12 @@
 
   const LIMITS = { funcLines: 60, params: 4 };
   const RULES = [
-    { id: 'func-too-long', name: '函数长度', category: 'style' },
-    { id: 'too-many-params', name: '参数个数', category: 'style' },
-    { id: 'loop-concat', name: '循环内字符串拼接', category: 'performance' },
-    { id: 'loop-global-lookup', name: '循环内全局库查找', category: 'performance' },
-    { id: 'global-assign', name: '隐式全局赋值', category: 'style' },
-    { id: 'unused-symbol', name: '未使用参数 / 局部变量', category: 'style' },
+    { id: 'func-too-long', name: 'Function length', category: 'style' },
+    { id: 'too-many-params', name: 'Parameter count', category: 'style' },
+    { id: 'loop-concat', name: 'String concatenation in loops', category: 'performance' },
+    { id: 'loop-global-lookup', name: 'Global library lookup in loops', category: 'performance' },
+    { id: 'global-assign', name: 'Implicit global assignment', category: 'style' },
+    { id: 'unused-symbol', name: 'Unused parameters / locals', category: 'style' },
   ];
   const GLOBAL_LIBS = [
     'math', 'table', 'string', 'utf8', 'os', 'io', 'coroutine', 'debug', 'package',
@@ -157,12 +157,14 @@
     const lines = text.slice(decl.declStart, decl.declEnd).split('\n').length;
     if (lines > LIMITS.funcLines) {
       add('func-too-long', 'style', 'info', decl.nameStart, decl.nameEnd,
-        '函数共 ' + lines + ' 行，超过建议上限 ' + LIMITS.funcLines + ' 行，建议拆分');
+        'Function is ' + lines + ' lines long, exceeding the recommended limit of ' +
+        LIMITS.funcLines + ' lines; consider splitting it');
     }
     const paramCount = decl.params ? decl.params.length : 0;
     if (paramCount > LIMITS.params) {
       add('too-many-params', 'style', 'info', decl.nameStart, decl.nameEnd,
-        '参数共 ' + paramCount + ' 个，超过建议上限 ' + LIMITS.params + ' 个，建议改为传入配置表');
+        'Function has ' + paramCount + ' parameters, exceeding the recommended limit of ' +
+        LIMITS.params + '; consider passing a config table instead');
     }
 
     // 大括号层级：用于区分表构造器里的键与普通语句
@@ -232,9 +234,9 @@
       entries.forEach((entry) => {
         if (entry.name.charAt(0) === '_') return;
         if ((counts.get(entry.name) || 0) > 0) return;
-        const label = entry.kind === 'param' ? '参数' : '局部变量';
+        const label = entry.kind === 'param' ? 'Parameter' : 'Local variable';
         add('unused-symbol', 'style', 'info', entry.start, entry.end,
-          label + ' "' + entry.name + '" 未被使用');
+          label + ' "' + entry.name + '" is never used');
       });
     });
 
@@ -249,14 +251,15 @@
       if (isSym(t, '..') && !concatLoops.has(loopId)) {
         concatLoops.add(loopId);
         add('loop-concat', 'performance', 'info', t.start, t.end,
-          '循环内使用字符串拼接（..），每轮可能创建临时字符串');
+          'String concatenation (..) inside a loop may create temporary strings on each iteration');
       }
       if (t.type === 'name' && globalLibs.has(t.value) && isSym(code[i + 1], '.') &&
           code[i + 2] && code[i + 2].type === 'name' && !lookupLoops.has(loopId) &&
           !locals.has(t.value)) {
         lookupLoops.add(loopId);
         add('loop-global-lookup', 'performance', 'info', t.start, code[i + 2].end,
-          '循环内每次都要查找全局库 ' + t.value + '.' + code[i + 2].value + '，建议在循环外用 local 缓存');
+          'Global library ' + t.value + '.' + code[i + 2].value +
+          ' is looked up on every loop iteration; consider caching it in a local outside the loop');
       }
     }
 
@@ -303,7 +306,8 @@
       }
       if (!hit) continue;
       add('global-assign', 'style', 'warn', hit.start, hit.end,
-        '在函数内给未声明为 local 的变量 "' + hit.value + '" 赋值，会写入全局环境（缺少 local）');
+        'Assigning to "' + hit.value + '" inside the function without declaring it local ' +
+        'writes to the global environment (missing local)');
     }
 
     findings.sort((a, b) => a.start - b.start || a.end - b.end);

@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #0d1117;
   --panel: #141922;
   --panel-2: #1a202c;
@@ -15,6 +16,21 @@
 
 * {
   box-sizing: border-box;
+}
+
+select {
+  color-scheme: dark;
+}
+
+select option {
+  background-color: #1a202c;
+  color: #f2f6fc;
+}
+
+select option:hover,
+select option:checked {
+  background-color: #2f5f9e;
+  color: #ffffff;
 }
 
 html,
@@ -351,7 +367,16 @@ body {
 table.grid {
   border-collapse: collapse;
   width: 100%;
+  table-layout: fixed;
   font-size: 13px;
+}
+
+table.grid col.col-num-col {
+  width: 42px;
+}
+
+table.grid col.col-node-col {
+  width: 285px;
 }
 
 table.grid th,
@@ -387,6 +412,73 @@ table.grid th.col-str {
 
 table.grid th.col-numeric {
   color: var(--gold);
+}
+
+table.grid th.col-field-head,
+table.grid th.col-node-head {
+  padding-right: 10px;
+  overflow: hidden;
+}
+
+.col-field-label,
+.col-node-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-right: 6px;
+}
+
+table.grid.node-width-probe {
+  position: absolute;
+  left: -99999px;
+  top: 0;
+  visibility: hidden;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  table-layout: auto !important;
+}
+
+table.grid.node-width-probe td.node-cell {
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  overflow: visible;
+}
+
+.col-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 10px;
+  height: 100%;
+  z-index: 7;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.col-resizer::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: 1px;
+  background: rgba(127, 214, 255, 0.28);
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.col-resizer:hover::after,
+.col-resizer:focus-visible::after,
+body.grid-col-resizing .col-resizer::after {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px rgba(90, 167, 255, 0.18);
+}
+
+body.grid-col-resizing,
+body.grid-col-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 table.grid tr.grid-filter-row th {
@@ -442,6 +534,7 @@ table.grid td.node-cell {
   padding: 3px 8px 3px 6px;
   white-space: nowrap;
   min-width: 150px;
+  overflow: hidden;
 }
 
 .fold-spacer {
@@ -583,27 +676,32 @@ table.grid tr.grid-empty > td {
   display: flex;
   align-items: center;
   gap: 2px;
+  min-width: 0;
 }
 
 .cell-type {
+  flex: 0 0 auto;
   width: 66px;
   height: 20px;
-  padding: 0 2px;
-  background: transparent;
-  border: 1px solid transparent;
+  padding: 0 4px;
+  background: #151b26;
+  border: 1px solid var(--border);
   border-radius: 3px;
-  color: #7a8aa5;
+  color: #dce7f7;
   font-size: 10px;
   outline: none;
   cursor: pointer;
 }
 
-.cell-type:hover {
-  border-color: rgba(90, 167, 255, 0.28);
-  color: #c8d6ea;
+.cell-type:hover,
+.cell-type:focus {
+  background: #1b2433;
+  border-color: var(--accent);
+  color: #ffffff;
 }
 
 .cell-del {
+  flex: 0 0 auto;
   width: 16px;
   height: 16px;
   padding: 0;
@@ -621,12 +719,14 @@ table.grid tr.grid-empty > td {
 
 table.grid td.cell {
   padding: 0 2px;
-  min-width: 80px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .cell-input {
+  flex: 1 1 auto;
   width: 100%;
-  min-width: 72px;
+  min-width: 0;
   height: 24px;
   padding: 2px 5px;
   background: transparent;

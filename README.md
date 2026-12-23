@@ -1,100 +1,38 @@
-# luaview
+# Lua View
 
-一个面向 **Lua 配置脚本** 的 VS Code 扩展：在原生编辑器中编辑 `.lua` 文件，同时把顶层变量 / 嵌套字段放到编辑器页签中以可编辑的表格、值视图查看，代码片段则在内嵌的 Monaco 编辑器中直接编辑。
+Visual Lua configuration editor for VS Code with table, value, Monaco code, and function-lint panels.
 
-## 功能特性
+![Lua View preview](preview.png)
 
-- **原生编辑器**：直接使用 VS Code 自带的 Lua 编辑器，保留完整的编辑体验（撤销/重做、未保存状态、扩展生态）。
-- **顶层声明列表**：活动栏「Lua 视图」中的 TreeView 按源码顺序列出顶层变量和函数，表类型声明可按层级逐层展开 / 折叠查看嵌套字段；单击跳转到源码并选中名称，右键选择「可视化该声明」打开对应可视化页签（字段节点同样适用）。
-- **编辑器页签可视化面板**：可视化以 WebviewPanel 打开在编辑器区，由扩展侧面板管理器统一管理：
-  - 每个顶层声明默认对应一个面板；连续单开时复用同一个「预览页签」，避免页签堆积。
-  - 面板工具栏提供「固定」按钮：固定后该页签不再被复用，后续打开其他声明会新建页签。
-  - 同一文档的同一 `路径` 已存在面板时直接定位并显示，不会重复创建。
-  - 支持四种视图模式（按声明类型提供）：
-    - 表格：以树形表格展示嵌套表，支持按层级折叠（下拉选择「展开到第 N 层」）与逐节点展开/折叠、重命名键名、切换字符串/数字键、切换字段类型（字符串 / 数字 / 布尔 / 表）；表头下方提供按列筛选输入框（节点列按键名筛选，各数据列按该列单元格值筛选，忽略大小写，多列条件按 AND 组合，命中高亮并自动展开相关路径，支持一键清除）。
-    - 值：查看并编辑标量值。
-    - 代码：面板内直接嵌入 Monaco 编辑器（Lua 语法高亮、查找、撤销/重做），可直接编辑；改动按最小差异实时写回源码，片段之外的内容与注释、排版保持不变。
-    - 体检：函数声明默认进入此模式，按「性能提示 / 规范提示」列出静态检查结果（函数长度、参数个数、循环内字符串拼接、循环内全局库查找、隐式全局赋值、未使用参数 / 局部变量），点击条目跳转到源码对应位置；结果为启发式提示，仅供参考。
-- **函数体检标记**：顶层声明树与概览面板会显示函数命中的建议数量，便于快速定位需要关注的函数。
-- **概览面板**：执行「可视化全部」时打开一个「全部声明」页签，在同一页面内分节展示当前文件的所有顶层声明，避免一次打开大量页签。
-- **变量 / 字段可视化**：在「顶层声明」中右键声明或字段选择「可视化该声明」，即可在编辑器区打开对应面板；「顶层声明」视图标题栏提供「可视化全部」入口。
-- **结构编辑**：面板内支持添加、删除、复制、粘贴字段，所有修改会以最小差异同步回源文件。
-- **纯浏览器预览**：提供不依赖 VS Code 的预览页与自动交互自测入口，便于快速调试界面。
+- Repository: <https://github.com/samoyedsun/luaview-vsc>
 
-## 环境要求
+## Features
 
-- VS Code `^1.80.0`
-- Node.js（用于运行测试和打包）
+- Outline of top-level declarations and nested table fields, with source reveal and context-menu visualization.
+- Four panel modes:
+  - **Table**: collapsible grid, filters, key/type switching, and field add/delete/copy/paste.
+  - **Value**: scalar value editing.
+  - **Code**: Monaco fragment editing with minimal-diff write-back.
+  - **Lint**: heuristic checks for long functions, parameter count, loop string concatenation/global lookups, implicit globals, and unused symbols.
+- Overview page for all top-level declarations; preview tabs are reusable and pinnable.
+- Edits preserve unrelated comments, whitespace, and formatting as much as possible.
 
-## 安装与开发
+## Install and develop
+
+Requires VS Code `^1.80.0`; Node.js is needed for development and packaging.
 
 ```bash
-# 安装开发依赖（@vscode/vsce、esbuild、monaco-editor）
 npm install
-
-# 重新生成内嵌编辑器资源 media/vendor/monaco.js、monaco.css 与 monaco-worker.js（产物已随仓库提交）
-npm run build:editor
-
-# 运行解析器单元测试
 npm test
-
-# 打包为 .vsix（vscode:prepublish 会先重新构建 media/vendor）
 npm run package
+code --install-extension luaview-0.0.1.vsix
 ```
 
-安装打包产物：
+Press `F5` to launch an Extension Development Host.
 
-```bash
-code --install-extension luaview-0.0.8.vsix
-```
+For browser preview, run `node test/serve.js` and open <http://127.0.0.1:8123/test/preview.html>. Optional parameters: `?auto=table`, `?auto=overview`, or `?auto=selftest`.
 
-开发时也可以在 VS Code 中打开本项目，按 `F5` 启动扩展开发宿主进行调试。
+## Limitations
 
-## 使用方法
-
-1. 打开一个 `.lua` 文件，在活动栏点击 **Lua 视图** 图标，侧边栏显示「顶层声明」列表。
-2. 在「顶层声明」中单击条目可跳转到源码并选中名称；表节点左侧箭头可按层级展开 / 折叠字段；右键选择 **「可视化该声明」** 会在编辑器区打开对应可视化面板。
-3. 「顶层声明」视图标题栏提供 **「可视化全部」** 按钮，打开「全部声明」概览面板；面板工具栏提供 **「固定」** 按钮与模式切换下拉框。
-4. 关闭对应 `.lua` 文档时，该文档的所有可视化面板会自动关闭。
-
-## 项目结构
-
-```text
-.
-├── extension.js              # 扩展入口：TreeView 注册、可视化面板管理器、文档追踪与命令
-├── package.json              # 扩展清单与脚本
-├── build/
-│   ├── build-editor.js       # 用 esbuild 把 Monaco 打包到 media/vendor（构建脚本，不随扩展发布）
-│   └── editor-entry.js       # Monaco 打包入口：Lua 语言、暗色主题与编辑器封装
-├── media/
-│   ├── parser.js             # 轻量 Lua 解析模块（浏览器 / Node 共用）
-│   ├── webview.js            # 面板消息处理与源码同步
-│   ├── panel.js              # 面板视图：单声明 / 概览、表格 / 值 / 代码模式及结构编辑
-│   ├── webview.css           # 界面样式
-│   ├── vendor/               # 构建产物：monaco.js / monaco.css / monaco-worker.js（随扩展提交，运行时零依赖）
-│   └── icon.svg              # 活动栏图标
-└── test/
-    ├── parser.test.js        # 解析器单元测试（npm test）
-    ├── preview.html          # 浏览器自测预览页
-    └── serve.js              # 本地静态预览服务器
-```
-
-## 测试与预览
-
-```bash
-# 解析器单元测试
-npm test
-
-# 启动本地预览服务器
-node test/serve.js
-# 访问 http://127.0.0.1:8123/test/preview.html
-```
-
-预览页支持查询参数：`?auto=table` 打开 Config 单声明面板、`?auto=overview` 打开全部声明概览面板、`?auto=selftest` 运行自动交互测试（结果写入 `#selftest` 与 `document.title`）。
-
-## 已知限制
-
-- 解析器只覆盖可视化所需的 Lua 子集（顶层 `local` / 赋值 / 函数声明、表构造器、标量与表达式），并非完整 Lua 语法实现。
-- 仅支持顶层变量与表字段的可视化，局部变量暂不支持。
-- 函数声明可被识别并跳转，可视化时以代码模式展示其定义（面板内嵌编辑器，可直接修改）。
-- VS Code 1.80 的 `createWebviewPanel` 不支持原生 `preview` 选项，预览页签的复用行为由扩展侧面板管理器模拟实现。
+- The parser supports only the Lua subset needed for visualization, not complete Lua syntax.
+- Local variables are not visualized; only top-level declarations and table fields are supported.
